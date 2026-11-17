@@ -31,11 +31,7 @@ vGrid::vGrid(HINSTANCE hInstance, const std::string& id, int x, int y, int width
   //  ConsoleManager::getInstance().log(L"[vGrid::Constructor] Apelat pentru ID: " + std::wstring(id.begin(), id.end()));
 }
 
-vGrid::~vGrid() {
-    if (m_hFontBold) {
-        DeleteObject(m_hFontBold);
-    }
-}
+vGrid::~vGrid() = default;
 
 // Metoda create - creează controlul ListView
 void vGrid::create(HWND parent) {
@@ -499,10 +495,7 @@ void vGrid::scale(int newDpi) {
     // 3. Header-ul (Trebuie să fie BOLD, dar de ACEEAȘI MĂRIME ca restul)
     HWND hHeader = ListView_GetHeader(m_handle);
     if (hHeader) {
-        // Distrugem fontul vechi
-        if (m_hFontBold) DeleteObject(m_hFontBold);
-
-        // Cerem de la manager un font identic cu cel din rânduri, dar cu FW_BOLD
+        // FontManager deține fonturile din cache; handle-urile pot fi partajate de alte controale.
         m_hFontBold = FontManager::getInstance().getScaledFont(
             m_fontName,
             m_baseFontSize, // Valoarea de bază (ex: 10 sau 12)
