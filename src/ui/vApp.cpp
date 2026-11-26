@@ -338,7 +338,7 @@ std::string vApp::getAppPathA() const {
     }
     return "";
 }
-
+/*
 std::wstring vApp::getAppSubPath(const std::wstring& relativePath) const {
     std::wstring basePath = getAppPath();
 
@@ -350,13 +350,41 @@ std::wstring vApp::getAppSubPath(const std::wstring& relativePath) const {
 
     return basePath + rel;
 }
-
+*/
 std::string vApp::getAppSubPathA(const std::string& relativePath) const {
     std::string basePath = getAppPathA();
 
     std::string rel = relativePath;
     if (!rel.empty() && (rel[0] == '/' || rel[0] == '\\')) {
         rel = rel.substr(1);
+    }
+
+    return basePath + rel;
+}
+
+
+std::wstring vApp::getConfigAppPath() const {
+    // Verificăm dacă variabila globală "app_path" a fost setată din config.ini în WinMain
+    std::wstring customPath = getGlobalVar(L"app_path");
+    if (!customPath.empty()) {
+        return customPath;
+    }
+    // Fallback la calea default a executabilului dacă nu e setată în config
+    return getAppPath();
+}
+
+std::wstring vApp::getAppSubPath(const std::wstring& relativePath) const {
+    // Folosim calea din config (care duce direct în rădăcina proiectului tău)
+    std::wstring basePath = getConfigAppPath();
+
+    std::wstring rel = relativePath;
+    if (!rel.empty() && (rel[0] == L'/' || rel[0] == L'\\')) {
+        rel = rel.substr(1);
+    }
+
+    // Asigurăm că basePath se termină cu slash
+    if (!basePath.empty() && basePath.back() != L'\\' && basePath.back() != L'/') {
+        basePath += L"\\";
     }
 
     return basePath + rel;

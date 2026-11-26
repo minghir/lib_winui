@@ -21,10 +21,14 @@ public:
     vCurlClient(const vCurlClient&) = delete;
     vCurlClient& operator=(const vCurlClient&) = delete;
 
+    bool listFiles(const std::string& directoryUrl, std::vector<std::string>& outFiles, const std::string& userPwd = "");
+    bool isFtpFile(const std::string& fileUrl, const std::string& userPwd = "");
     // Metoda principală pentru download (HTTP sau FTP)
     bool download(const std::string& url, const std::string& localFilePath, const std::string& userPwd = "");
 
     std::string getLastError() const { return lastError; }
+
+    static void printCurlVersionInfo();
 };
 
 #endif

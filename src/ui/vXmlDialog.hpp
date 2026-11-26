@@ -1,7 +1,7 @@
 ﻿#ifndef VXMLDIALOG_HPP
 #define VXMLDIALOG_HPP
 
-#include "pugixml.hpp"
+#include "D:\Programming\Aplicatii_C2019\ANC\thirdparty\pugixml-1.15\src\pugixml.hpp"
 
 #include "vWindow.hpp"
 #include "FontManager.hpp"
@@ -58,7 +58,8 @@ public:
 
 
     void loadFromXml();
-    
+    virtual void onXmlLoaded() {};
+
     void setupHandler(vControl* ctrl, const std::string& event, const std::string& funcName) {
         auto it = m_functionRegistry.find(funcName);
         if (it != m_functionRegistry.end()) {

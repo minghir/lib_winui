@@ -178,8 +178,7 @@ void vSqlShellEngine::executeSQLCommand(const std::wstring& command) {
         }
 
         if (!result.success) {
-            LOG_ERROR(L"Eroare Server: " + con->getError());
-
+            LOG_ERROR(L"Eroare Server: " + result.message);
             return;
         }
 

@@ -584,7 +584,7 @@ std::wstring vDbGrid::getCellValueByFieldName(int rowIndex, const std::string& f
     return std::wstring(buffer.data());
 }
 
-int vDbGrid::getColumnIndexByDbName(const std::string& fieldName) {
+int vDbGrid::getColumnIndexByDbName(const std::string& fieldName) const {
     // Convertim fieldName din std::string în std::wstring pentru comparație, 
     // deoarece m_columnNames este vector de wstring
     std::wstring targetName(fieldName.begin(), fieldName.end());
@@ -595,4 +595,58 @@ int vDbGrid::getColumnIndexByDbName(const std::string& fieldName) {
         }
     }
     return -1; // Nu a fost găsită
+}
+
+
+bool vDbGrid::populate(const std::wstring& query, const std::vector<std::wstring>& params) {
+
+    if (!m_db || !m_db->isConnected()) return false;
+
+    m_query = query;
+    m_params = params; // Reținem parametrii
+
+    std::string stm_name = m_id;
+
+    // --- AICI ESTE SINGURA DIFERENȚĂ MAJORĂ ---
+    // Apelăm versiunea de execQuery care acceptă vectorul de parametri
+    if (!m_db->execQuery(query, params, stm_name)) {
+        ConsoleManager::getInstance().log(L"[ERROR] vDbGrid::populate(params): Query failed.");
+        return false;
+    }
+    // ------------------------------------------
+
+    // Preluăm noile nume de coloane
+    std::vector<std::wstring> newColumnNames = m_db->getColumnNames(stm_name);
+
+    // VERIFICARE: Dacă structura coloanelor este identică, NU le mai ștergem
+    bool columnsChanged = (newColumnNames != m_columnNames);
+
+    if (columnsChanged) {
+        clear(); // Șterge tot (rânduri și coloane)
+        m_columnNames = newColumnNames;
+
+        for (const auto& dbColName : m_columnNames) {
+            std::wstring label = (m_columnLabels.count(dbColName)) ? m_columnLabels[dbColName] : dbColName;
+            int width = (m_columnWidths.count(dbColName)) ? m_columnWidths[dbColName] : 150;
+            // addColumn(label, MulDiv(width, m_currentDpi, 96));
+
+            //LOG_DEBUG(L"dbgrid Adaug coloana " + label + L" cu dim de baza sper:" + to_wstring<int>(width));
+
+            addColumn(label, width);
+        }
+    }
+    else {
+        // Dacă coloanele sunt la fel, ștergem doar rândurile vechi
+        //LOG_ERROR(L"STERG LINII VECHI!");
+        ListView_DeleteAllItems(m_handle);
+    }
+
+    m_rowsCount = m_db->getRowCount(stm_name);
+
+    // Adăugăm rândurile noi
+    while (m_db->fetchNextRow(stm_name)) {
+        addRow(m_db->fetchRow(stm_name));
+    }
+
+    return true;
 }

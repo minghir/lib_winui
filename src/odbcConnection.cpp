@@ -4,16 +4,30 @@
 
 #include <iostream>
 #include <iomanip> 
-
+/*
 odbcConnection::odbcConnection(const std::string& type, const std::wstring& dsn)
     : type(type), dsn(dsn), henv(SQL_NULL_HENV), hdbc(SQL_NULL_HDBC), connected(false) {
 
+}
+*/
+
+odbcConnection::odbcConnection(const std::string& type, const std::wstring& dsn)
+    : dbConnection(type, dsn), // 1. Pass parameters up to the base class
+    type(type),
+    dsn(dsn),
+    henv(SQL_NULL_HENV),
+    hdbc(SQL_NULL_HDBC),
+    connected(false)
+{
+    // The base class constructor dbConnection(type, dsn) has already executed
+    // and successfully populated the protected 'connectionString' variable.
 }
 
 odbcConnection::~odbcConnection() {
     closeDatabase();
 }
 
+/*
 bool odbcConnection::openDatabase() {
     // Declarații de logare
     std::wstring logMsg;
@@ -79,6 +93,80 @@ bool odbcConnection::openDatabase() {
         LOG_FATAL(logMsg);
         showError(SQL_HANDLE_DBC, hdbc); // Eroarea de conectare se raportează pe handle-ul DBC
         closeDatabase(); // Funcție care trebuie să facă SQLFreeHandle pe ambele handle-uri
+        return false;
+    }
+}
+*/
+
+bool odbcConnection::openDatabase() {
+    std::wstring logMsg;
+
+    logMsg = L"odbcConnection::openDatabase: Începe deschiderea conexiunii: " + connectionString;
+    //LOG_INFO(logMsg);
+
+    // 1. Alocare handler pentru mediu (henv)
+    if (SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &henv) != SQL_SUCCESS) {
+        LOG_FATAL(L"[FATAL ERROR] odbcConnection::openDatabase: Eșec la SQLAllocHandle(ENV).");
+        return false;
+    }
+
+    // 2. Setare atribute mediu (ODBC Version)
+    if (SQLSetEnvAttr(henv, SQL_ATTR_ODBC_VERSION, (void*)SQL_OV_ODBC3, 0) != SQL_SUCCESS) {
+        logMsg = L"[ERROR] odbcConnection::openDatabase: Eșec la SQLSetEnvAttr(ODBC3).";
+        LOG_ERROR(logMsg);
+        showError(SQL_HANDLE_ENV, henv);
+        SQLFreeHandle(SQL_HANDLE_ENV, henv);
+        return false;
+    }
+
+    // 3. Alocare handler pentru conexiune (hdbc)
+    if (SQLAllocHandle(SQL_HANDLE_DBC, henv, &hdbc) != SQL_SUCCESS) {
+        logMsg = L"[ERROR] odbcConnection::openDatabase: Eșec la SQLAllocHandle(DBC).";
+        LOG_ERROR(logMsg);
+        showError(SQL_HANDLE_ENV, henv);
+        SQLFreeHandle(SQL_HANDLE_ENV, henv);
+        return false;
+    }
+
+    // 4. Setare atribute conexiune
+    SQLSetConnectAttr(hdbc, SQL_LOGIN_TIMEOUT, (SQLPOINTER)5, 0);
+    SQLSetConnectAttr(hdbc, SQL_ATTR_AUTOCOMMIT, (SQLPOINTER)SQL_AUTOCOMMIT_ON, 0);
+    SQLSetConnectAttr(hdbc, SQL_ATTR_QUERY_TIMEOUT, (SQLPOINTER)30, 0);
+
+    // 5. Conectare flexibilă (DSN clasic sau DSN-less direct)
+    // Dacă string-ul nu conține "DSN=", îl tratăm automat ca șir de conexiune directă (DSN-less)
+    std::wstring odbcTarget = connectionString;
+    if (odbcTarget.find(L"Driver=") == std::wstring::npos && odbcTarget.find(L"DSN=") == std::wstring::npos) {
+        odbcTarget = L"DSN=" + connectionString; // Forțăm adăugarea prefixului DSN=
+    }
+    else {
+        // Dacă preferi să păstrezi compatibilitatea cu vechiul cod unde dsn era doar un nume
+        // odbcTarget = L"DSN=" + connectionString; 
+    }
+
+    SQLRETURN retcode = SQLDriverConnectW(
+        hdbc,
+        GetDesktopWindow(), // Fereastra părinte
+        (SQLWCHAR*)odbcTarget.c_str(),
+        SQL_NTS,
+        NULL,
+        0,
+        NULL,
+        SQL_DRIVER_NOPROMPT
+    );
+
+    // 6. Verificare rezultat
+    if (retcode == SQL_SUCCESS || retcode == SQL_SUCCESS_WITH_INFO) {
+        connected = true;
+        logMsg = L"odbcConnection::openDatabase: Conectare reușită!";
+        //LOG_SUCCESS(logMsg);
+        return true;
+    }
+    else {
+        logMsg = L"[FATAL ERROR] odbcConnection::openDatabase: Eșec la SQLDriverConnectW.";
+        LOG_FATAL(logMsg);
+        showError(SQL_HANDLE_DBC, hdbc);
+        closeDatabase();
         return false;
     }
 }
@@ -246,7 +334,6 @@ std::wstring odbcConnection::getError(){
  * @return true dacă interogarea a fost executată cu succes și metadatele sunt setate, false altfel.
  */
 
-/*
 bool odbcConnection::execQuery(const std::wstring& query, std::string stm_name) {
     // Conversia numelui statement-ului pentru logare.
     std::wstring w_stm_name(stm_name.begin(), stm_name.end());
@@ -270,86 +357,7 @@ bool odbcConnection::execQuery(const std::wstring& query, std::string stm_name) 
     // Buclă de reîncercare pentru a gestiona conexiunea pierdută.
     for (int retry = 0; retry <= MAX_RETRIES; ++retry) {
 
-        // Curăță erorile din DBC și STM înainte de a încerca execuția.
-        clearError();
-
-        // 2. Închide orice rezultat anterior și execută interogarea.
-        SQLFreeStmt(hstmt, SQL_CLOSE); // Eliberează rezultatele anterioare (rânduri, etc.)
-        retcode = SQLExecDirectW(hstmt, (SQLWCHAR*)query.c_str(), SQL_NTS);
-
-        if (retcode == SQL_SUCCESS || retcode == SQL_SUCCESS_WITH_INFO) {
-            // Pasul A: Succes. Procesează metadatele.
-            logMsg = L"odbcConnection::execQuery: Execuție reușită (Tentativa " + std::to_wstring(retry) + L") pe " + w_stm_name;
-            //LOG_SUCCESS(logMsg);
-
-            // Extrage și stochează metadatele (număr de coloane, nume, număr de rânduri)
-            SQLSMALLINT ColumnCountPtr;
-            SQLNumResultCols(hstmt, &ColumnCountPtr);
-            ColumnCountPtrs[stm_name] = ColumnCountPtr;
-
-            colNames[stm_name].clear();
-            if (!setColNames(stm_name)) return false; // Trebuie să implementezi setColNames!
-
-            SQLLEN rowCount;
-            SQLRowCount(hstmt, &rowCount);
-            RowCountPtrs[stm_name] = rowCount;
-
-            return true; // Ieși cu succes.
-        }
-
-        // 3. Eșec: Verifică dacă este o eroare de conexiune pierdută.
-        if (retry < MAX_RETRIES) {
-
-            // Verifică dacă eroarea indică o conexiune pierdută (ex: "server closed the connection unexpectedly")
-            if (isConnectionError(SQL_HANDLE_STMT, hstmt)) {
-                LOG_WARNING(L"odbcConnection::execQuery: Conexiune pierdută detectată. Se încearcă reconectarea...");
-
-                // Încearcă reconectarea (aceasta ar trebui să realoce hdbc și hstmt-urile necesare)
-                if (reconnect()) {
-                    //LOG_INFO(L"odbcConnection::execQuery: Reconectare reușită. Reîncerc executarea interogării.");
-                    continue; // Reia bucla for (retry devine 1)
-                }
-            }
-            else {
-                // Loghează eroarea ODBC care nu este legată de conexiune (ex: eroare SQL)
-                LOG_ERROR(L"odbcConnection::execQuery: Eroare ODBC la execuția interogării pe " + w_stm_name + L" (Tentativa " + std::to_wstring(retry) + L").");
-                showError(SQL_HANDLE_STMT, hstmt);
-            }
-        }
-
-        // Dacă nu mai sunt reîncercări sau nu a fost eroare de conexiune, ieși din buclă.
-        break;
-    }
-
-    // 4. Final: Eșec total
-    LOG_FATAL(L"odbcConnection::execQuery: Eșec irecuperabil la executarea interogării pe " + w_stm_name + L".");
-    showError(SQL_HANDLE_STMT, hstmt);
-    LOG_ERROR(query);
-    return false;
-}
-*/
-bool odbcConnection::execQuery(const std::wstring& query, std::string stm_name) {
-    // Conversia numelui statement-ului pentru logare.
-    std::wstring w_stm_name(stm_name.begin(), stm_name.end());
-    std::wstring logMsg;
-
-    // 1. Asigură-te că handle-ul de statement este alocat.
-    if (hstmts.find(stm_name) == hstmts.end()) {
-        logMsg = L"odbcConnection::execQuery: Statement-ul '" + w_stm_name + L"' nu este alocat. Încerc alocarea...";
-        //LOG_INFO(logMsg);
-
-        if (!allocStatementHandle(stm_name)) {
-            LOG_ERROR(L"odbcConnection::execQuery: Eșec la alocarea handle-ului pentru: " + w_stm_name);
-            return false;
-        }
-    }
-
-    SQLHSTMT hstmt = hstmts[stm_name];
-    SQLRETURN retcode;
-    const int MAX_RETRIES = 1; // 0 = Încercare inițială; 1 = Reîncercare după reconectare
-
-    // Buclă de reîncercare pentru a gestiona conexiunea pierdută.
-    for (int retry = 0; retry <= MAX_RETRIES; ++retry) {
+        hstmt = hstmts[stm_name];
 
         // Curăță erorile din DBC și STM înainte de a încerca execuția.
         clearError();
@@ -400,6 +408,7 @@ bool odbcConnection::execQuery(const std::wstring& query, std::string stm_name) 
 
                 // Încearcă reconectarea (aceasta ar trebui să realoce hdbc și hstmt-urile necesare)
                 if (reconnect()) {
+                    
                     continue; // Reia bucla for (retry devine 1)
                 }
             }
@@ -441,6 +450,8 @@ bool odbcConnection::execQuery(const std::wstring& query, const std::vector<std:
     for (int retry = 0; retry <= MAX_RETRIES; ++retry) {
         clearError();
 
+        SQLFreeStmt(hstmt, SQL_CLOSE);
+
         // 2. Pregătim interogarea SQL
         retcode = SQLPrepareW(hstmt, const_cast<SQLWCHAR*>(query.c_str()), SQL_NTS);
         if (!SQL_SUCCEEDED(retcode)) {
@@ -454,9 +465,14 @@ bool odbcConnection::execQuery(const std::wstring& query, const std::vector<std:
 
         // 3. Legăm parametrii din vectorul `params` (indexați de la 1)
         bool bindFailed = false;
+
+        //Creăm un vector real în memorie care să țină valoarea SQL_NTS pentru fiecare parametru.
+        // Acest vector trebuie să trăiască până DUPĂ ce se termină SQLExecute!
+        std::vector<SQLLEN> cbData(params.size(), SQL_NTS);
+
         for (size_t i = 0; i < params.size(); ++i) {
             SQLUSMALLINT paramIndex = static_cast<SQLUSMALLINT>(i + 1);
-
+            /*
             retcode = SQLBindParameter(
                 hstmt,
                 paramIndex,
@@ -468,6 +484,20 @@ bool odbcConnection::execQuery(const std::wstring& query, const std::vector<std:
                 (SQLPOINTER)params[i].c_str(),
                 0,
                 reinterpret_cast<SQLLEN*>(SQL_NTS)
+            );
+            */
+
+            retcode = SQLBindParameter(
+                hstmt,
+                paramIndex,
+                SQL_PARAM_INPUT,
+                SQL_C_WCHAR,
+                SQL_WVARCHAR,
+                params[i].length(), // Dimensiunea coloanei în caractere
+                0,
+                (SQLPOINTER)params[i].c_str(), // Pointer către datele reale
+                params[i].length() * sizeof(wchar_t), // BufferLength în bytes
+                &cbData[i]  // <-- REZOLVAREA: Pointer către o variabilă reală din vectorul nostru!
             );
 
             if (!SQL_SUCCEEDED(retcode)) {
@@ -713,26 +743,6 @@ std::wstring odbcConnection::fetchFieldByNumber(int fieldNo, std::string stm_nam
     }
 
     // 🔤 Tipuri text
-    /*
-    else if (colType == SQL_VARCHAR || colType == SQL_WVARCHAR || colType == SQL_CHAR || colType == SQL_WCHAR) {
-        // Verifică existența dimensiunii coloanei
-        if (colSizes.find(stm_name) == colSizes.end() || fieldNo < 1 || fieldNo > static_cast<int>(colSizes[stm_name].size())) {
-            LOG_ERROR(L"odbcConnection::fetchFieldByNumber: Dimensiunea coloanei nu este disponibilă pentru câmpul " + std::to_wstring(fieldNo) + L" din " + w_stm_name);
-            return L"";
-        }
-
-        std::wstring result;
-        std::vector<SQLWCHAR> buffer(512);
-
-        do {
-            ret = SQLGetData(hstmt, fieldNo, SQL_C_WCHAR, buffer.data(), buffer.size() * sizeof(SQLWCHAR), &indicator);
-            if (ret == SQL_SUCCESS || ret == SQL_SUCCESS_WITH_INFO) {
-                result += std::wstring(buffer.data());
-            }
-        } while (ret == SQL_SUCCESS_WITH_INFO && indicator != SQL_NULL_DATA);
-
-        if (!result.empty()) return result;
-    }*/
     else if (colType == SQL_VARCHAR || colType == SQL_WVARCHAR ||
         colType == SQL_CHAR || colType == SQL_WCHAR)
     {
@@ -958,6 +968,7 @@ bool odbcConnection::testConnection(){
     if (hstmts.find("test_alive") == hstmts.end()) {
         if (!allocStatementHandle("test_alive")) {
             // Dacă alocarea a eșuat (ex: conexiunea e moartă), returnează false
+            connected = false;
             return false;
         }
     }
@@ -973,12 +984,14 @@ bool odbcConnection::testConnection(){
 
     if (ret == SQL_SUCCESS || ret == SQL_SUCCESS_WITH_INFO) {
         // Succes. Nu e nevoie de SQLFreeStmt(SQL_CLOSE) aici.
+        connected = true;
         return true;
     }
     else {
         // Eșec. Conexiunea este moartă sau are probleme.
         // NOTĂ: Poți afișa eroarea aici, dar nu închide conexiunea, doar o testezi.
         // showError(SQL_HANDLE_STMT, hstmt_test); 
+        connected = false;
         return false;
     }
 }
@@ -1038,42 +1051,6 @@ bool odbcConnection::isConnectionError(SQLSMALLINT handleType, SQLHANDLE handle)
     return false;
 }
 
-/*
-// odbcConnection.cpp (Implementare)
-long long odbcConnection::execCountQuery(const std::wstring& countQuery) {
-    // Folosește un statement dedicat pentru COUNT, dacă nu ai deja unul
-    std::string stm_name = "count_stmt";
-    if (!allocStatementHandle(stm_name)) {
-        LOG_ERROR(L"odbcConnection::execCountQuery: Eșec la alocarea handle-ului.");
-        return -1;
-    }
-
-    SQLHSTMT hstmt = hstmts[stm_name];
-    SQLRETURN retcode;
-
-    SQLFreeStmt(hstmt, SQL_CLOSE);
-    retcode = SQLExecDirectW(hstmt, (SQLWCHAR*)countQuery.c_str(), SQL_NTS);
-
-    if (SQL_SUCCEEDED(retcode)) {
-        // Dacă interogarea reușește, preia rezultatul (care este un singur rând/o singură coloană)
-        if (SQLFetch(hstmt) == SQL_SUCCESS) {
-            SQLLEN indicator;
-            long long countResult = 0;
-            // Preia rezultatul ca BIGINT (pentru a evita overflow pe INT)
-            SQLGetData(hstmt, 1, SQL_C_SBIGINT, &countResult, sizeof(countResult), &indicator);
-
-            if (indicator != SQL_NULL_DATA) {
-                return countResult;
-            }
-        }
-    }
-
-    // În caz de eroare (inclusiv eroare de conexiune)
-    LOG_ERROR(L"odbcConnection::execCountQuery: Eșec la execuția interogării COUNT.");
-    showError(SQL_HANDLE_STMT, hstmt);
-    return -1;
-}
-*/
 
 long long odbcConnection::execCountQuery(const std::wstring& countQuery)
 {
@@ -1280,4 +1257,80 @@ void odbcConnection::clearStatement(std::string stm_name = "default") {
 
         // LOG_DEBUG(L"odbcConnection::clearStatement: Resurse eliberate pentru " + str_to_wstr(stm_name));
     }
+}
+
+long long odbcConnection::execCountQuery(const std::wstring& countQuery, const std::vector<std::wstring>& params) {
+    if (!connected) {
+        LOG_ERROR(L"execCountQuery: Conexiunea este închisă.");
+        return -1;
+    }
+
+    // Dacă nu avem parametri, apelăm varianta simplă
+    if (params.empty()) {
+        return execCountQuery(countQuery);
+    }
+
+    std::string stm_name = "count_stmt";
+    if (!allocStatementHandle(stm_name)) {
+        LOG_ERROR(L"execCountQuery: Eșec la alocarea handle-ului.");
+        return -1;
+    }
+
+    SQLHSTMT hstmt = hstmts[stm_name];
+    SQLFreeStmt(hstmt, SQL_CLOSE);
+
+    // 1. Prepare
+    SQLRETURN retcode = SQLPrepareW(hstmt, const_cast<SQLWCHAR*>(countQuery.c_str()), SQL_NTS);
+    if (!SQL_SUCCEEDED(retcode)) {
+        showError(SQL_HANDLE_STMT, hstmt);
+        return -1;
+    }
+
+    // 2. Bind Parameters (cu buffer valid de lungimi)
+    std::vector<SQLLEN> cbData(params.size(), SQL_NTS);
+    for (size_t i = 0; i < params.size(); ++i) {
+        SQLUSMALLINT paramIndex = static_cast<SQLUSMALLINT>(i + 1);
+        retcode = SQLBindParameter(
+            hstmt,
+            paramIndex,
+            SQL_PARAM_INPUT,
+            SQL_C_WCHAR,
+            SQL_WVARCHAR,
+            params[i].length(),
+            0,
+            (SQLPOINTER)params[i].c_str(),
+            params[i].length() * sizeof(wchar_t),
+            &cbData[i]
+        );
+
+        if (!SQL_SUCCEEDED(retcode)) {
+            showError(SQL_HANDLE_STMT, hstmt);
+            return -1;
+        }
+    }
+
+    // 3. Execute
+    retcode = SQLExecute(hstmt);
+    if (!SQL_SUCCEEDED(retcode) && retcode != SQL_NO_DATA) {
+        showError(SQL_HANDLE_STMT, hstmt);
+        return -1;
+    }
+
+    // 4. Fetch Result
+    SQLRETURN fetchRet = SQLFetch(hstmt);
+    if (fetchRet != SQL_SUCCESS && fetchRet != SQL_SUCCESS_WITH_INFO) {
+        showError(SQL_HANDLE_STMT, hstmt);
+        return -1;
+    }
+
+    SQLLEN indicator = 0;
+    long long countResult = 0;
+
+    SQLRETURN dataRet = SQLGetData(hstmt, 1, SQL_C_SBIGINT, &countResult, sizeof(countResult), &indicator);
+    if (!SQL_SUCCEEDED(dataRet) || indicator == SQL_NULL_DATA) {
+        showError(SQL_HANDLE_STMT, hstmt);
+        return -1;
+    }
+
+    return countResult;
 }

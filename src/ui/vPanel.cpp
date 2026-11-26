@@ -213,45 +213,7 @@ LRESULT vPanel::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         SendMessage(hwnd, WM_VSCROLL, zDelta > 0 ? SB_LINEUP : SB_LINEDOWN, 0);
         return 0;
     }
-    /*
-    case WM_COMMAND: {
-        int controlID = LOWORD(wParam);
-        int notificationCode = HIWORD(wParam);
-
-        vControl* child = getChildByWin32Id(controlID);
-
-        if (child) {
-            // Logăm recepția mesajului de la un copil cunoscut
-          //  LOG_DEBUG(L"[vPanel::WM_COMMAND] Sursă: " + str_to_wstr(child->getId()) +
-          //      L" | ID Win32: " + std::to_wstring(controlID) +
-          //      L" | Notificare: 0x" + std::to_wstring(notificationCode));
-
-            // Verificăm dacă sursa este un vEdit
-            vEdit* editCtrl = dynamic_cast<vEdit*>(child);
-
-            if (editCtrl) {
-                if (notificationCode == EN_KILLFOCUS) {
-                    LOG_DEBUG(L"   [FILTRU] Blocat EN_KILLFOCUS pentru vEdit '" + str_to_wstr(child->getId()) + L"' (deja gestionat de Subclass)");
-                    return 0;
-                }
-                if (notificationCode == EN_SETFOCUS) {
-                    LOG_DEBUG(L"   [FILTRU] Blocat EN_SETFOCUS pentru vEdit '" + str_to_wstr(child->getId()) + L"'");
-                    return 0;
-                }
-            }
-
-            // Dacă trece de filtru, logăm redirecționarea
-            //LOG_DEBUG(L"   [OK] Redirecționare WM_COMMAND către handleMessage al controlului: " + str_to_wstr(child->getId()));
-            return child->handleMessage(hwnd, msg, wParam, lParam);
-        }
-        else {
-            // Logăm dacă primim comenzi de la ID-uri pe care panoul nu le are în map
-            // (util pentru debug dacă apar butoane sau meniuri orfane)
-            LOG_WARNING(L"[vPanel::WM_COMMAND] Primit ID necunoscut: " + std::to_wstring(controlID));
-        }
-        break;
-    }
-    */
+    
 
     case WM_COMMAND: {
         int controlID = LOWORD(wParam);
@@ -302,20 +264,7 @@ LRESULT vPanel::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         }
         return 0;
     }
-    /*
-    case WM_SIZE: {
-        // Las containerul să facă layout
-        LRESULT r = vContainer::handleMessage(hwnd, msg, wParam, lParam);
-
-        // IMPORTANT: actualizăm originalClientRect după primul layout
-        RECT rc;
-        GetClientRect(hwnd, &rc);
-        m_originalClientRect = rc;
-
-        return r;
-
-    }
-    */
+    
     case WM_SIZE: {
         // Permitem layout-ul doar dacă nu suntem în faza de scalare globală
         if (!vContainer::s_isScaling) {

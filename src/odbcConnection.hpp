@@ -66,6 +66,7 @@ public:
     bool execQuery(const std::wstring& query, const std::vector<std::wstring>& params, std::string stm_name = "default") override;
     
     long long execCountQuery(const std::wstring& countQuery) override;
+    long long execCountQuery(const std::wstring& countQuery, const std::vector<std::wstring>& params) override; 
 
     int getRowCount(std::string stm_name = "default") override;
 

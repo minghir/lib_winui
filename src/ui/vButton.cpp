@@ -267,7 +267,7 @@ void vButton::onClick() {
     vControl::onClick(); // Aceasta va apela `this->dispatch("click");`
 }
 
-
+/*
 void vButton::setText(const std::wstring& text) {
     m_label = text; // Actualizăm variabila internă a butonului
 
@@ -280,4 +280,18 @@ void vButton::setText(const std::wstring& text) {
    
     // Opțional: Dacă butonul are dimensiune AUTO, ar trebui să ceri un layout refresh aici
      //this->update(); 
+}
+*/
+void vButton::setText(const std::wstring& text) {
+    m_label = text; // Actualizăm variabila internă a butonului
+
+    // Apelăm baza
+    vControl::setText(text);
+
+    // Forțăm setarea textului pe handle-ul WinAPI al butonului
+    if (m_handle) {
+        SetWindowTextW(m_handle, m_label.c_str());
+        InvalidateRect(m_handle, NULL, TRUE); // Forțează redesenarea
+        UpdateWindow(m_handle);              // Redesenează imediat
+    }
 }

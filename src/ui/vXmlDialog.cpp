@@ -12,6 +12,7 @@
 #include "vRadioGroup.hpp"
 #include "vDbGridPicker.hpp"
 #include "vDbComboBox.hpp"
+#include "vProgressBar.hpp"
 #include "vGrid.hpp"
 #include "vDbGrid.hpp"
 #include "vApp.hpp"
@@ -58,57 +59,28 @@ COLORREF HexToColor(const std::string& hexInput)
 
 void vXmlDialog::loadFromXml() {
 
-    //auto cachedDoc = XmlCache::getInstance().getXml(m_xmlPath);
     auto cachedDoc = XmlCache::getInstance().getXml(m_xmlPath, m_forceReload);
     if (!cachedDoc) {
         LOG_ERROR(L"Nu s-a putut încărca XML-ul din cache: " + str_to_wstr(m_xmlPath));
         return;
     }
-    else {
-       
-    }
 
-    pugi::xml_node rootNode = cachedDoc->child("Window");
-    if (!rootNode) {
-        // Fallback în caz că rădăcina are alt nume în fișier
-        rootNode = cachedDoc->first_child();
-    }
-
-    if (!rootNode) {
-        LOG_ERROR(L"[XML] Fisierul XML este gol sau nu are un nod radacina valid!");
-        return;
-    }
-
-    // pugi::xml_document poate fi tratat ca un node
-    //pugi::xml_node root = cachedDoc->child("Window");
-    //if (!root) root = cachedDoc->first_child();
-
+    // Curățăm handlerele și copiii vechi înainte de a recrea UI-ul
     for (auto& child : m_children) {
         m_dispatcher.removeHandlers(child.second->getId());
     }
     this->clearChildren();
     m_dispatcher.removeHandlers(m_id);
 
-    pugi::xml_document doc;
-    if (!doc.load_file(m_xmlPath.c_str(), pugi::parse_default, pugi::encoding_utf8)) {
-        LOG_ERROR(L"[XML] Nu s-a putut incarca fisierul: " + str_to_wstr(m_xmlPath));
+    // 1. Identificăm nodul rădăcină direct din documentul CACHAT
+    // NU mai creăm pugi::xml_document doc!
+    auto root = cachedDoc->child("vXmlDialog");
+    if (!root) {
+        LOG_ERROR(L"[XML] Nodul <vXmlDialog> lipsește în fișierul: " + str_to_wstr(m_xmlPath));
         return;
     }
 
-    // 1. Identificăm nodul rădăcină
-    auto root = doc.child("vXmlDialog");
-    if (!root) {
-        LOG_ERROR(L"[XML] Nodul <vXmlDialog> lipsește!");
-        return;
-    }
-    /*
-    std::string xmlName = root.attribute("name").as_string();
-    if (!xmlName.empty()) {
-        LOG_INFO(L"[XML] Schimb ID fereastră din " + str_to_wstr(m_id) + L" în " + str_to_wstr(xmlName));
-        m_id = xmlName; // Actualizăm ID-ul obiectului
-    }
-    */
-    // 2. Încărcăm Fonturile (Căutăm în interiorul lui root, nu doc)
+    // 2. Încărcăm Fonturile
     LOG_INFO(L"[XML] Încarc fonturile...");
     for (auto fNode : root.children("font")) {
         FontKey fk;
@@ -138,14 +110,11 @@ void vXmlDialog::loadFromXml() {
 
     this->m_WindowType = WindowType::StandardWindow;
     std::string rawVal = root.attribute("WindowType").as_string();
-//    LOG_DEBUG(L"[XML] Valoare bruta WindowType citita: " + str_to_wstr(rawVal));
-    if (rawVal == "DialogWindow"){
-
+    if (rawVal == "DialogWindow") {
         this->m_WindowType = WindowType::DialogWindow;
     }
     else if (rawVal == "ToolWindow") {
         this->m_WindowType = WindowType::ToolWindow;
-
     }
     else if (rawVal == "PopupWindow") {
         this->m_WindowType = WindowType::PopupWindow;
@@ -153,15 +122,12 @@ void vXmlDialog::loadFromXml() {
 
     LOG_INFO(L"[XML] Creez fereastra: " + wTitle);
 
-
-    DWORD dwStyle =  WS_CLIPCHILDREN;
+    DWORD dwStyle = WS_CLIPCHILDREN;
 
     if (this->m_WindowType == WindowType::DialogWindow) {
-        // Stil tipic de dialog: fără resize (opțional), fără minimize/maximize
         dwStyle |= WS_CAPTION | WS_SYSMENU | WS_POPUP | DS_MODALFRAME;
     }
     else {
-        // Stil de fereastră standard (cu de toate)
         dwStyle |= WS_OVERLAPPEDWINDOW;
     }
 
@@ -170,15 +136,10 @@ void vXmlDialog::loadFromXml() {
         hOwner = m_parent->getHandle();
     }
     else {
-        // Fallback pe fereastra principală dacă nu s-a setat nimic specific
         hOwner = vApp::getAppInstance()->getMainWindow();
     }
 
-    // Apelăm create-ul din vWindow
-    bool success = this->create(L"vXmlDialogClass", wTitle,
-        dwStyle,
-        x, y, w, h,
-        hOwner);
+    bool success = this->create(L"vXmlDialogClass", wTitle, dwStyle, x, y, w, h, hOwner);
 
     if (!success) {
         LOG_ERROR(L"[XML] Crearea ferestrei a eșuat!");
@@ -191,83 +152,55 @@ void vXmlDialog::loadFromXml() {
     if (success) {
         RECT initialRect;
         GetClientRect(this->getHandle(), &initialRect);
-        this->setOriginalClientRect(initialRect); // Acesta setează origWidth/Height
+        this->setOriginalClientRect(initialRect);
 
         if (this->m_WindowType == WindowType::DialogWindow) {
             this->centerWindow();
         }
 
-        // 1. Setează Culoarea de Fundal a ferestrei
         std::string bgHex = root.attribute("background").as_string();
         if (!bgHex.empty()) {
             this->setBackgroundColor(HexToColor(bgHex));
         }
 
-        // 2. Setează Culoarea Textului (implicită pentru fereastră)
         std::string textColHex = root.attribute("textColor").as_string();
         if (!textColHex.empty()) {
             this->setTextColor(HexToColor(textColHex));
         }
 
-        // 3. Setează Limitele de dimensiune (MinWidth / MinHeight)
-        // Presupunând că ai metodele setMinSize în vWindow
         int minW = root.attribute("minWidth").as_int(0);
         int minH = root.attribute("minHeight").as_int(0);
         if (minW > 0 || minH > 0) {
-            // Dacă ai această metodă, o apelăm. Dacă nu, stocăm valorile pentru WM_GETMINMAXINFO
             this->setMinSize(minW, minH);
         }
 
-        // 4. Setează Strategia de Layout pentru fereastra principală
         std::string rootLayout = root.attribute("LayoutStrategy").as_string("AnchorLayout");
-        if (rootLayout == "AnchorLayout") {
-            this->setLayoutStrategy(std::make_unique<AnchorLayout>());
-        }
-        else if (rootLayout == "VerticalStackLayout") {
-            this->setLayoutStrategy(std::make_unique<VerticalStackLayout>());
-        }
-        else if (rootLayout == "FlowLayout") {
-            this->setLayoutStrategy(std::make_unique<FlowLayout>());
-        }
-        else if (rootLayout == "FlexStackLayout") {
-            this->setLayoutStrategy(std::make_unique<FlexStackLayout>());
-        }
-        else if (rootLayout == "FormLayout") {
-            this->setLayoutStrategy(std::make_unique<FormLayout>());
-        }
-        else if (rootLayout == "XmlDlgAnchorLayout") {
-            this->setLayoutStrategy(std::make_unique<XmlDlgAnchorLayout>());
-        }
+        if (rootLayout == "AnchorLayout") this->setLayoutStrategy(std::make_unique<AnchorLayout>());
+        else if (rootLayout == "VerticalStackLayout") this->setLayoutStrategy(std::make_unique<VerticalStackLayout>());
+        else if (rootLayout == "FlowLayout") this->setLayoutStrategy(std::make_unique<FlowLayout>());
+        else if (rootLayout == "FlexStackLayout") this->setLayoutStrategy(std::make_unique<FlexStackLayout>());
+        else if (rootLayout == "FormLayout") this->setLayoutStrategy(std::make_unique<FormLayout>());
+        else if (rootLayout == "XmlDlgAnchorLayout") this->setLayoutStrategy(std::make_unique<XmlDlgAnchorLayout>());
         else if (rootLayout == "GridLayout") {
-            int rows = root.attribute("rows").as_int(2);
-            int cols = root.attribute("cols").as_int(2);
-            int gap = root.attribute("gap").as_int(5);
-
+            int rows = root.attribute("rows").as_int(2), cols = root.attribute("cols").as_int(2), gap = root.attribute("gap").as_int(5);
             this->setLayoutStrategy(std::make_unique<GridLayout>(rows, cols, gap));
         }
-        else if (rootLayout == "HorizontalPercentStackLayout") {
-            this->setLayoutStrategy(std::make_unique<HorizontalPercentStackLayout>());
-        }
-        else if (rootLayout == "VerticalPercentStackLayout") {
-            this->setLayoutStrategy(std::make_unique<VerticalPercentStackLayout>());
-        }
+        else if (rootLayout == "HorizontalPercentStackLayout") this->setLayoutStrategy(std::make_unique<HorizontalPercentStackLayout>());
+        else if (rootLayout == "VerticalPercentStackLayout") this->setLayoutStrategy(std::make_unique<VerticalPercentStackLayout>());
     }
 
-
-    // 4. Aplicăm fontul ferestrei (dacă există atributul font pe vXmlDialog)
     std::string rootFontName = root.attribute("font").as_string();
     if (!rootFontName.empty() && m_xmlFontMap.count(rootFontName)) {
         auto& fk = m_xmlFontMap[rootFontName];
         this->setFont(fk.faceName, fk.height, fk.weight, fk.italic, fk.underline);
     }
 
-    // 5. Parsare recursivă a copiilor (Panouri, Label-uri, etc.)
     LOG_INFO(L"[XML] Încep parsarea elementelor UI...");
     parseChildren(root, this);
 
-    // 6. Finalizare Layout
     this->applyLayout();
-    //vApp::getAppInstance()->addWindow(winId, std::move(tariWin));
+    onXmlLoaded();
+
     LOG_INFO(L"[XML] Parsare terminată cu succes!");
 }
 
@@ -382,6 +315,9 @@ void vXmlDialog::parseChildren(pugi::xml_node parentNode, vControl* parentCtrl) 
         }
         else if (type == "vDatePicker") {
             newCtrl = std::make_unique<vDatePicker>(m_hInstance, id, 0, 0, 150, 25, m_dispatcher);
+        }
+        else if (type == "vProgressBar") { 
+            newCtrl = std::make_unique<vProgressBar>(m_hInstance, id, m_dispatcher);
         }
         else if (type == "vDbGridPicker") {
             // Presupunând că constructorul urmează semnătura standard a controalelor tale
@@ -498,6 +434,15 @@ void vXmlDialog::parseChildren(pugi::xml_node parentNode, vControl* parentCtrl) 
                 }
                 if (indexToSelect != -1) dbCombo->setSelectedIndex(indexToSelect);
             }
+            else if (type == "vProgressBar") {
+                vProgressBar* pb = static_cast<vProgressBar*>(rawPtr);
+                int minVal = node.attribute("min").as_int(0);
+                int maxVal = node.attribute("max").as_int(100);
+                int val = node.attribute("value").as_int(0);
+
+                pb->setRange(minVal, maxVal);
+                pb->setValue(val);
+            }
 
            
            
@@ -532,16 +477,7 @@ Anchor StringToAnchor(const std::string& str) {
 }
 
 
-/*
-TextAlign StringToAlign(const std::string& str) {
-    TextAlign res = TextAlign::LEFT | TextAlign::TOP;
-    if (str.find("CENTER") != std::string::npos) res = (res & ~TextAlign::LEFT) | TextAlign::CENTER;
-    if (str.find("RIGHT") != std::string::npos)  res = (res & ~TextAlign::LEFT) | TextAlign::RIGHT;
-    if (str.find("MIDDLE") != std::string::npos) res = (res & ~TextAlign::TOP) | TextAlign::MIDDLE;
-    if (str.find("BOTTOM") != std::string::npos) res = (res & ~TextAlign::TOP) | TextAlign::BOTTOM;
-    return res;
-}
-*/
+
 TextAlign StringToAlign(const std::string& str) {
     // Pornim cu valorile implicite (Top-Left)
     TextAlign res = TextAlign::LEFT | TextAlign::TOP;
@@ -637,22 +573,7 @@ void vXmlDialog::applyCommonAttributes(pugi::xml_node node, vControl* ctrl) {
 
     // --- Atribute specifice pentru Layout-uri ---
     // Citim si setam modurile de scalare daca exista
-    /*
-    std::string wMode = node.attribute("widthMode").as_string(); // ex: "FILL" sau "FIXED"
-    if (wMode == "FILL") ctrl->setWidthMode(SizeMode::FILL);
-    if (wMode == "FIXED") ctrl->setWidthMode(SizeMode::FIXED);
-    if (wMode == "AUTO") ctrl->setWidthMode(SizeMode::AUTO);
-    if (wMode == "PERCENT") ctrl->setWidthMode(SizeMode::PERCENT);
-    //else ctrl->setWidthMode(SizeMode::FIXED);
-
-    std::string hMode = node.attribute("heightMode").as_string();
-    if (hMode == "FILL") ctrl->setHeightMode(SizeMode::FILL);
-    if (hMode == "FIXED") ctrl->setHeightMode(SizeMode::FIXED);
-    if (hMode == "AUTO") ctrl->setHeightMode(SizeMode::AUTO);
-    if (hMode == "PERCENT") ctrl->setHeightMode(SizeMode::PERCENT);
-    //else ctrl->setHeightMode(SizeMode::FIXED);
-    */
-
+  
     // --- Atribute specifice pentru Layout-uri ---
     std::string wMode = node.attribute("widthMode").as_string();
     if (wMode == "FILL")         ctrl->setWidthMode(SizeMode::FILL);

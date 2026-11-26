@@ -505,7 +505,7 @@ private:
             }
             else {
                 result.success = false;
-                result.message = engine.getError();
+                result.message = L"Eroare SQL în query-ul primit.";
             }
         }
 

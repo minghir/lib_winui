@@ -12,18 +12,20 @@
 #include "vApp.hpp"
 #include "vMessageDialog.hpp"
 
-
 #include "../sql/SqlQueryAnalyzer.hpp"
 #include "../stringUtils.hpp"
+
 #include "ILayoutStrategy.hpp"
 #include "Layouts\Layouts.hpp"
 
-
 #include "vSaveFileDialog.hpp"
+
 #include <fstream>
 #include <thread>
+#include <memory>
 #include <algorithm>
 #include <filesystem>
+#include <OpenXLSX.hpp>
 
 // Constructor
 vDbFilteredGrid::vDbFilteredGrid(
@@ -167,8 +169,9 @@ void vDbFilteredGrid::createControls(HWND parent) {
 
 void vDbFilteredGrid::resize() {
     // 1. Întâi lăsăm layout-ul să așeze grid-ul în panel
+    LOG_DEBUG(L"SUUUUUNT AICIIIII!");
     vPanel::resize();
-
+    
     if (m_topPanel) {
         m_topPanel->applyLayout();
     }
@@ -331,7 +334,7 @@ void vDbFilteredGrid::setupActionControls() {
     std::string expId = makeId("exportCsvBtn");
 
     // 2. Adăugare butoane în Panel
-    m_topPanel->addChild(applyId, std::make_unique<vButton>(m_hInstance, applyId, L"\u23F5", spacing, btnY, btnW, btnW, getEventDispatcher()));
+    if(m_isFilterable) m_topPanel->addChild(applyId, std::make_unique<vButton>(m_hInstance, applyId, L"\u23F5", spacing, btnY, btnW, btnW, getEventDispatcher()));
     m_topPanel->addChild(clearId, std::make_unique<vButton>(m_hInstance, clearId, L"\u21BB", spacing, btnY, btnW, btnW, getEventDispatcher()));
 
     if (m_isEditable) {
@@ -376,7 +379,8 @@ void vDbFilteredGrid::setupActionControls() {
 
     if (m_isExportable) {
         getEventDispatcher().registerHandler("click", expId, [this]() {
-            this->exportToCsv();
+            //this->exportToCsv();
+            this->exportData();
             });
     }
 
@@ -414,7 +418,23 @@ void vDbFilteredGrid::setupFilterControls() {
 
         // Handler lost_focus pe ID unic
         getEventDispatcher().registerHandler("lost_focus", editId, [this]() {
-            this->applyFilters();
+            //this->applyFilters();
+            ////
+            std::wstring currentClause = this->buildFilterClause();
+            if (currentClause != m_lastFilterClause) {
+                m_currentPage = 0;
+                this->applyFilters();
+            }
+            ////
+            });
+
+        // Handler return_pressed (Enter) pe ID unic
+        getEventDispatcher().registerHandler("return_pressed", editId, [this]() {
+            std::wstring currentClause = this->buildFilterClause();
+            if (currentClause != m_lastFilterClause) {
+                m_currentPage = 0;
+                this->applyFilters();
+            }
             });
 
         currentX_logical += logicalWidth;
@@ -465,6 +485,43 @@ bool vDbFilteredGrid::populate(const std::wstring& query, const std::string uniq
     return false;
 }
 
+
+bool vDbFilteredGrid::populateWithParams(const std::wstring& query, const std::vector<std::wstring>& params, const std::string uniqueIdField) {
+    vWaitCursor wait;
+
+    // Salvăm query-ul și parametrii pentru re-execuții viitoare (paginare, sortare, etc)
+    m_lastQuery = query;
+    m_lastParams = params;
+    m_uniqueIdField = uniqueIdField;
+
+    // Inițializează analizorul cu interogarea originală
+    SqlQueryAnalyzer analyzer(query);
+    std::wstring populate_query = query;
+
+    // Adăugăm LIMIT 1 doar pentru a scoate super-rapid structura (capetele de tabel)
+    if (!analyzer.containsPaginationClause()) {
+        populate_query += L" LIMIT 1";
+    }
+
+    // ATENȚIE AICI: Trebuie ca și m_grid (clasa vDbGrid internă) să aibă suport pentru parametri!
+    // Dacă m_grid->populate(query) acceptă doar un string, ai nevoie de m_grid->populateWithParams(query, params).
+    // Presupunând că m_grid folosește direct `m_db->execQuery`, vom asuma că are acea metodă:
+    if (m_grid && m_grid->populate(populate_query, params)) {
+
+        setupFilterControls();
+
+        // Aici apelăm applyFilters care la rândul lui trebuie să transmită m_lastParams!
+        applyFilters();
+
+        this->updateSortArrow(m_sortedColumn, m_sortAscending);
+        return true;
+    }
+
+    ConsoleManager::getInstance().log(L"[ERROR] vDbFilteredGrid::populateWithParams: Popularea a eșuat.");
+    return false;
+}
+
+
 void vDbFilteredGrid::applyFilters() {
     vWaitCursor wait;
     // ------------------------------------------
@@ -497,13 +554,12 @@ void vDbFilteredGrid::applyFilters() {
                 filterClause += (firstFilter ? L" WHERE " : L" AND ");
                 firstFilter = false;
 
-                // Acum columnName va fi "tara", nu "_grid_filter_tara"
-                //filterClause += L"CAST(" + columnName + L" AS TEXT) LIKE '%" + filterText + L"%'";
                 filterClause += L"CAST(" + columnName + L" AS TEXT) ILIKE '" + filterText + L"%'";
             }
-            
         }
     }
+
+    m_lastFilterClause = filterClause;
 
     // ------------------------------------------
     // 3. CONSTRUIRE QUERY PENTRU AFIȘARE (Cu Sortare și Paginare)
@@ -522,6 +578,7 @@ void vDbFilteredGrid::applyFilters() {
         }
     }
     m_lastFilteredQuery = finalQuery;
+
     // B. Adăugăm PAGINAREA (LIMIT și OFFSET)
     if (m_isPaginable) {
         finalQuery += L" LIMIT " + std::to_wstring(m_recordsPerPage);
@@ -533,14 +590,19 @@ void vDbFilteredGrid::applyFilters() {
     // ------------------------------------------
     if (m_grid) {
         m_lastFinalQuery = finalQuery;
-        m_grid->populate(finalQuery);
+
+        // MODIFICARE 1: Apelăm populate cu vectorul de parametri m_lastParams!
+        if (m_lastParams.empty()) {
+            m_grid->populate(finalQuery);
+        }
+        else {
+            m_grid->populate(finalQuery, m_lastParams); // sau m_grid->populateWithParams(...)
+        }
 
         // Actualizăm vizual săgeata de sortare în antetul coloanei Win32
         if (m_sortedColumn != -1) {
             updateSortArrow(m_sortedColumn, m_sortAscending);
         }
-
-        //ConsoleManager::getInstance().log(L"[applyFilters] Executat: " + finalQuery);
     }
 
     // ------------------------------------------
@@ -551,12 +613,13 @@ void vDbFilteredGrid::applyFilters() {
     std::wstring countRowsQuery = L"SELECT COUNT(*) AS nr_rows FROM (" + wrappedQuery + L") AS count_alias;";
 
     try {
-        // Lansăm thread-ul pentru a nu bloca interfața grafică
+        // MODIFICARE 2: Transmitem m_lastParams și către runCountAsync!
         m_threads.emplace_back(
             &vDbFilteredGrid::runCountAsync,
             this,
             m_db,
             countRowsQuery,
+            m_lastParams, // <--- ADĂUGAT AICI
             &getEventDispatcher(),
             m_id
         );
@@ -722,24 +785,20 @@ void vDbFilteredGrid::clearFilters() {
     applyFilters();
 }
 
-
-// Aceasta este funcția de lucru, rulată pe thread-ul separat
 void vDbFilteredGrid::runCountAsync(dbConnection* db,
     const std::wstring& countQuery,
+    const std::vector<std::wstring>& params, // NOU
     EventDispatcher* dispatcher,
     const std::string& controlId)
 {
-
-    //LOG_DEBUG(L"RULELZ Count:" + countQuery);
     if (m_shuttingDown)
         return;
 
-    //LOG_INFO(L"[CountThread] Thread de numărare pornit.");
-
     long long count = -1;
 
+    // Transmitem și vectorul de parametri către execCountQuery!
     if (!m_shuttingDown)
-        count = db->execCountQuery(countQuery);
+        count = db->execCountQuery(countQuery, params);
 
     if (m_shuttingDown)
         return;
@@ -753,10 +812,7 @@ void vDbFilteredGrid::runCountAsync(dbConnection* db,
 
     if (!m_shuttingDown)
         dispatcher->dispatch("grid_count_complete", controlId, std::to_string(count));
-
-   // LOG_SUCCESS(L"[CountThread] Thread de numărare terminat.");
 }
-
 
 vDbFilteredGrid::~vDbFilteredGrid() {
     m_shuttingDown = true;
@@ -815,6 +871,7 @@ void vDbFilteredGrid::handleGridMenu(const std::string& argument) {
 
     if (m_isExportable) {
         menu.addSeparator("sep_exp");
+        menu.addItem("export_grid_xlsx", L"Exportă datele filtrate (XLSX)");
         menu.addItem("export_grid_csv", L"Exportă datele filtrate (CSV)");
     }
 
@@ -853,6 +910,9 @@ void vDbFilteredGrid::handleGridMenu(const std::string& argument) {
         }
         else if (action == "export_grid_csv") {
             this->exportToCsv();
+        }
+        else if (action == "export_grid_xlsx") {
+            this->exportData();
         }
         else {
             m_dispatcher.dispatch("custom_menu_action", action, wstr_to_str(selectedId));
@@ -993,11 +1053,12 @@ LRESULT vDbFilteredGrid::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         // 2. Tratăm notificările specifice de la Edits (Filtre)
         // Dacă ai subclassing-ul activ, poate trimite codul 0 sau un cod custom.
         // Dacă vrei să prinzi momentul când utilizatorul pleacă din căsuță:
+        /*
         if (notificationCode == EN_KILLFOCUS) {
             this->applyFilters();
             return 0;
         }
-
+        */
         // 3. Logica existentă pentru butoane (BN_CLICKED)
         if (notificationCode == BN_CLICKED) {
             // Căutăm controlul în lista noastră (vPanel are acces la m_controlsByWin32Id)
@@ -1016,6 +1077,12 @@ LRESULT vDbFilteredGrid::handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         // Verificăm dacă notificarea vine de la grid și este un click pe coloană
         if (m_grid && lpnmhdr->hwndFrom == m_grid->getHandle()) {
             if (lpnmhdr->code == LVN_COLUMNCLICK) {
+                // --- NOU: Blocăm sortarea dacă flag-ul m_isSortable este false ---
+                if (!m_isSortable) {
+                    return 0; // Ignorăm click-ul pe header
+                }
+                // -----------------------------------------------------------------
+
                 LPNMLISTVIEW pnmv = reinterpret_cast<LPNMLISTVIEW>(lParam);
                 int columnIndex = pnmv->iSubItem;
                 // Logică de toggle pentru direcția sortării
@@ -1196,7 +1263,7 @@ bool vDbFilteredGrid::exportToCsv() {
 
     // 2. Deschidem dialogul de salvare
     vSaveFileDialog saveDlg(L"Exportă datele în format CSV");
-    saveDlg.setFilter(L"CSV Files (*.csv)\0*.csv\0Text Files (*.txt)\0*.txt\0");
+    saveDlg.setFilterSafe(L"CSV Files (*.csv)\0*.csv\0Text Files (*.txt)\0*.txt\0");
     saveDlg.setDefaultExtension(L"csv");
 
     // Dacă utilizatorul apasă "Cancel", returnăm false fără eroare
@@ -1283,4 +1350,304 @@ bool vDbFilteredGrid::exportToCsv() {
         outFile.close();
         return false;
     }
+}
+
+
+bool vDbFilteredGrid::exportData() {
+    if (!m_isExportable) return false;
+
+    // 1. Verificăm dacă avem ce exporta
+    std::wstring query = getLastFilteredQuery();
+    if (query.empty()) {
+        LOG_ERROR(L"Export eșuat: Nu există date (query vid).");
+        return false;
+    }
+
+    // 2. Deschidem dialogul de salvare cu noile filtre
+    vSaveFileDialog saveDlg(L"Exportă datele");
+    saveDlg.setExportFilters(); // Metoda creată anterior (XLSX, CSV, Toate)
+
+    // Dacă utilizatorul apasă "Cancel", returnăm false
+    if (!saveDlg.show(this->getHandle())) {
+        LOG_INFO(L"Export anulat de utilizator.");
+        return false;
+    }
+
+    std::wstring filePath = saveDlg.getFilePath();
+    std::string tag = "grid_export_task";
+
+    // 3. Executăm query-ul pe baza de date
+    if (!m_db->execQuery(query, tag)) {
+        LOG_ERROR(L"Export eșuat: Eroare SQL la execuție.");
+        return false;
+    }
+
+    // 4. Determinăm formatul ales după extensie
+    bool isXlsx = false;
+    size_t dotPos = filePath.find_last_of(L".");
+    if (dotPos != std::wstring::npos) {
+        std::wstring ext = filePath.substr(dotPos);
+        ext = to_lower(ext);
+        if (ext == L".xlsx") {
+            isXlsx = true;
+        }
+    }
+    // =========================================================
+    // EXPORT EXCEL (XLSX) 
+    // =========================================================
+    if (isXlsx) {
+        try {
+            // --- NOU: Funcție ajutătoare inteligentă care detectează numerele ---
+            auto writeSmartCell = [](OpenXLSX::XLWorksheet& wks, uint32_t r, uint16_t c, const std::string& strVal) {
+                if (strVal.empty()) {
+                    wks.cell(r, c).value() = "";
+                    return;
+                }
+
+                // 1. Verificăm dacă șirul este un număr matematic valid
+                bool isNumber = true;
+                int dotCount = 0;
+                for (size_t idx = 0; idx < strVal.length(); ++idx) {
+                    char ch = strVal[idx];
+                    if (idx == 0 && ch == '-') continue; // Permitem numere negative
+                    if (ch == '.') { dotCount++; continue; } // Permitem zecimale
+                    if (!isdigit(ch)) { isNumber = false; break; } // Orice alt caracter (litere, spatii, alte cratime) invalidează numărul
+                }
+
+                // 2. Dacă e număr real, îl scriem ca double (ca Excel să-l vadă numeric)
+                // (Ignorăm cazul în care stringul e doar "-" sau doar ".")
+                if (isNumber && dotCount <= 1 && strVal != "-" && strVal != ".") {
+                    try {
+                        double numVal = 0.0;
+                        // Folosim locale "C" pentru a fi siguri că parsează corect punctul zecimal
+                        // indiferent de limba setată pe Windows-ul utilizatorului
+                        std::istringstream iss(strVal);
+                        iss.imbue(std::locale("C"));
+                        if (iss >> numVal) {
+                            wks.cell(r, c).value() = numVal; // <--- Aici e magia! OpenXLSX setează celula ca NUMERICĂ
+                            return;
+                        }
+                    }
+                    catch (...) {}
+                }
+
+                // 3. Fallback: Dacă este text, dată calendaristică (2026-08-01) etc, îl lăsăm ca text
+                wks.cell(r, c).value() = strVal;
+            };
+            // ---------------------------------------------------------------------
+
+            if (m_xlsxTemplate) {
+                // 1. Deschidem și copiem template-ul la calea aleasă de utilizator
+                if (!m_xlsxTemplate->open(filePath)) {
+                    LOG_ERROR(L"Export eșuat: Nu s-a putut deschide template-ul XLSX.");
+                    return false;
+                }
+
+                // 2. Înlocuim variabilele ({DATA_START}, {DATA_END}, etc.)
+                m_xlsxTemplate->replaceVariables("Sheet1");
+
+                // 3. Căutăm Marker-ul {TABLE_START}
+                uint32_t startRow = 1;
+                uint16_t startCol = 1;
+
+                if (m_xlsxTemplate->findMarkerPosition("{TABLE_START}", startRow, startCol, "Sheet1")) {
+                    LOG_DEBUG(L"[XLSX Export] Marker {TABLE_START} găsit la Rând: " + std::to_wstring(startRow) + L", Col: " + std::to_wstring(startCol));
+                }
+                else {
+                    LOG_WARNING(L"[XLSX Export] Marker {TABLE_START} negăsit! Scriu de la A1.");
+                }
+
+                // 4. Obținem worksheet-ul
+                auto wks = m_xlsxTemplate->getDoc().workbook().worksheet("Sheet1");
+
+                // 5. Scriem datele (Folosind funcția inteligentă)
+                int rowCount = 0;
+                while (m_db->fetchNextRow(tag)) {
+                    std::vector<std::wstring> rowData = m_db->fetchRow(tag);
+                    for (size_t i = 0; i < rowData.size(); ++i) {
+                        std::string valUtf8 = wstring_to_utf8(rowData[i]);
+                        writeSmartCell(wks, startRow + rowCount, startCol + (uint16_t)i, valUtf8); // <--- AICI
+                    }
+                    rowCount++;
+                }
+
+
+                // ==========================================================
+                // --- NOU: FORȚĂM RECALCULAREA FORMULELOR DIN TEMPLATE ---
+                // ==========================================================
+                try {
+                    uint32_t totalR = wks.rowCount();
+                    uint16_t totalC = wks.columnCount();
+
+                    // Parcurgem zona de sub tabel pentru a da "refresh" la formule
+                    for (uint32_t r = 1; r <= totalR; ++r) {
+                        for (uint16_t c = 1; c <= totalC; ++c) {
+                            auto cell = wks.cell(r, c);
+                            if (cell.hasFormula()) {
+                                // Preluăm string-ul formulei și îl scriem la loc
+                                // Această acțiune șterge valoarea veche stocată (0) și obligă Excel să calculeze!
+                                std::string formulaStr = cell.formula().get();
+                                cell.formula() = formulaStr;
+                            }
+                        }
+                    }
+                }
+                catch (...) {
+                    LOG_WARNING(L"Eroare ignorată la împrospătarea formulelor.");
+                }
+                // ==========================================================
+
+
+                // 6. Salvăm
+                m_xlsxTemplate->save();
+                m_xlsxTemplate->close();
+
+                LOG_SUCCESS(L"Export XLSX (pe bază de template) finalizat: " + std::to_wstring(rowCount) + L" rânduri.");
+                return true;
+
+            }
+            else {
+                // =========================================================
+                // FALLBACK: Dacă nu există template, generăm un tabel simplu
+                // =========================================================
+                OpenXLSX::XLDocument doc;
+                std::string utf8Path = wstring_to_utf8(filePath);
+                doc.create(utf8Path, OpenXLSX::XLForceOverwrite);
+
+                auto wks = doc.workbook().worksheet("Sheet1");
+                uint32_t startRow = 1;
+
+                // Scriem antetul (Antetul este text garantat)
+                auto columns = m_db->getColumnNames(tag);
+                for (size_t i = 0; i < columns.size(); ++i) {
+                    wks.cell(startRow, (uint16_t)(i + 1)).value() = wstring_to_utf8(columns[i]);
+                }
+                startRow++;
+
+                // Scriem datele (Folosind funcția inteligentă)
+                int rowCount = 0;
+                while (m_db->fetchNextRow(tag)) {
+                    std::vector<std::wstring> rowData = m_db->fetchRow(tag);
+                    for (size_t i = 0; i < rowData.size(); ++i) {
+                        std::string valUtf8 = wstring_to_utf8(rowData[i]);
+                        writeSmartCell(wks, startRow + rowCount, (uint16_t)(i + 1), valUtf8); // <--- AICI
+                    }
+                    rowCount++;
+                }
+
+                doc.save();
+                doc.close();
+                LOG_SUCCESS(L"Export XLSX simplu (fără template) finalizat: " + std::to_wstring(rowCount) + L" rânduri.");
+                return true;
+            }
+        }
+        catch (const std::exception& e) {
+            std::string errStr = e.what();
+            LOG_ERROR(L"Export XLSX eșuat (Excepție): " + std::wstring(errStr.begin(), errStr.end()));
+            return false;
+        }
+    }
+    
+    // =========================================================
+    // EXPORT CSV (Logica ta originală intactă)
+    // =========================================================
+    else {
+        std::ofstream outFile{ std::filesystem::path(filePath), std::ios::binary };
+        if (!outFile.is_open()) {
+            LOG_ERROR(L"Export CSV eșuat: Nu s-a putut crea fișierul pe disc.");
+            return false;
+        }
+
+        try {
+            const unsigned char BOM[] = { 0xEF, 0xBB, 0xBF };
+            outFile.write(reinterpret_cast<const char*>(BOM), 3);
+
+            // 5b. Scriem Header-ul CSV
+            auto columns = m_db->getColumnNames(tag);
+            std::wstring headerLine;
+            for (size_t i = 0; i < columns.size(); ++i) {
+                headerLine += L"\"" + columns[i] + L"\"";
+                if (i < columns.size() - 1) headerLine += L",";
+            }
+            headerLine += L"\n";
+            std::string utf8Header = wstring_to_utf8(headerLine);
+            outFile.write(utf8Header.c_str(), utf8Header.size());
+
+            // 6b. Scriem Datele CSV
+            int rowCount = 0;
+            while (m_db->fetchNextRow(tag)) {
+                std::vector<std::wstring> rowData = m_db->fetchRow(tag);
+                std::wstring dataLine;
+
+                for (size_t i = 0; i < rowData.size(); ++i) {
+                    std::wstring val = rowData[i];
+
+                    // Sanitizare line-breaks
+                    size_t n = val.find_first_of(L"\r\n");
+                    while (n != std::wstring::npos) {
+                        val[n] = L' ';
+                        n = val.find_first_of(L"\r\n", n + 1);
+                    }
+
+                    // Escapare ghilimele duble
+                    size_t pos = val.find(L"\"");
+                    while (pos != std::wstring::npos) {
+                        val.replace(pos, 1, L"\"\"");
+                        pos = val.find(L"\"", pos + 2);
+                    }
+
+                    dataLine += L"\"" + val + L"\"";
+                    if (i < rowData.size() - 1) dataLine += L",";
+                }
+                dataLine += L"\n";
+                std::string utf8Row = wstring_to_utf8(dataLine);
+                outFile.write(utf8Row.c_str(), utf8Row.size());
+                rowCount++;
+            }
+
+            outFile.flush();
+            outFile.close();
+
+            LOG_SUCCESS(L"Export CSV finalizat cu succes: " + std::to_wstring(rowCount) + L" rânduri.");
+            return true;
+        }
+        catch (...) {
+            LOG_ERROR(L"Export CSV eșuat: Eroare neprevăzută la scrierea fișierului.");
+            outFile.close();
+            return false;
+        }
+    }
+}
+
+void vDbFilteredGrid::setSortable(bool sortable) {
+    m_isSortable = sortable;
+
+    // Dacă utilizatorul dezactivează sortarea, resetăm eventualele sortări active
+    if (!m_isSortable && m_sortedColumn != -1) {
+        resetSort();
+    }
+}
+
+// În vDbFilteredGrid.cpp:
+std::wstring vDbFilteredGrid::buildFilterClause() const {
+    std::wstring filterClause;
+    bool firstFilter = true;
+
+    for (const auto& edit : m_filterEdits) {
+        std::wstring filterText = edit->getText();
+        if (!filterText.empty()) {
+            std::string fullId = edit->getId();
+            std::string marker = "_filter_";
+            size_t pos = fullId.find(marker);
+            if (pos != std::string::npos) {
+                std::string colNameStr = fullId.substr(pos + marker.length());
+                std::wstring columnName = str_to_wstr(colNameStr);
+
+                filterClause += (firstFilter ? L" WHERE " : L" AND ");
+                firstFilter = false;
+                filterClause += L"CAST(" + columnName + L" AS TEXT) ILIKE '" + filterText + L"%'";
+            }
+        }
+    }
+    return filterClause;
 }

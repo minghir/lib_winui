@@ -20,7 +20,7 @@ public:
 
     // Inițializează aplicația și conexiunile la baze de date.
     bool initGui() override;
-
+    void reconnectAll();
 private:
     // Folosește un map pentru a asocia un nume cu fiecare conexiune, asigurând proprietatea prin unique_ptr.
     std::map<std::wstring, std::unique_ptr<dbConnection>> m_dbConnections;

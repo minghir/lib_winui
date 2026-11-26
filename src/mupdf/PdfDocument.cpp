@@ -6,6 +6,7 @@
 extern "C" {
 #include <mupdf/fitz.h>
 #include <mupdf/pdf.h>
+
 }
 
 PdfDocument::PdfDocument() {
@@ -281,5 +282,3 @@ bool PdfDocument::saveToFile(const std::wstring& filePath) {
 
     return true;
 }
-
-

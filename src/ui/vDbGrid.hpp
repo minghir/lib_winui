@@ -27,6 +27,8 @@ public:
 
     
     virtual bool populate(const std::wstring& query);
+    bool populate(const std::wstring& query, const std::vector<std::wstring>& params);
+
     void clear();
    
     const std::vector<std::wstring>& getColumnNames() const;
@@ -86,18 +88,53 @@ public:
             ConsoleManager::getInstance().log(L"[INFO] vDbGrid::setDbConnection: Conexiunea la baza de date este validă.");
         }
     }
+
+    // 1. Setează care e coloana unică (ex: "luna_an")
+    void setUniqueIdField(const std::string& str) { m_uniqueIdField = str; }
+    std::string getUniqueIdField() const { return m_uniqueIdField; }
+
+    // 2. Funcția magică care extrage ID-ul rândului selectat
+    std::wstring getSelectedId() const {
+        // Caută indexul rândului selectat din gridul de bază
+        int rowIndex = getSelectedRow();
+        if (rowIndex < 0) return L""; // Nimic selectat
+
+        // Caută care e indexul coloanei cu numele setat ca "Unique ID"
+        int colIndex = getColumnIndexByDbName(m_uniqueIdField);
+        if (colIndex < 0) return L""; // Coloana unică nu a fost găsită
+
+        // Returnează valoarea celulei de la rândul și coloana găsită
+        return getCellValue(rowIndex, colIndex);
+    }
+
+    void hideColumnByDbName(const std::string& fieldName) {
+        int colIndex = getColumnIndexByDbName(fieldName);
+        if (colIndex >= 0) {
+            // Apelăm metoda de ascundere din vGrid
+            hideColumn(colIndex);
+        }
+    }
+
+    void unhideColumnByDbName(const std::string& fieldName) {
+        int colIndex = getColumnIndexByDbName(fieldName);
+        if (colIndex >= 0) {
+            unhideColumn(colIndex);
+        }
+    }
+
 protected:
     dbConnection* m_db;
 
     std::wstring m_query;
-   // std::string m_uniqueIdField;
+    std::string m_uniqueIdField;
+    std::vector<std::wstring> m_params;
     
     std::vector<std::wstring> m_columnNames;
     std::map<std::wstring, std::wstring> m_columnLabels; // Rămâne membru privat
     std::map<std::wstring, int> m_columnWidths; // Numele coloanei -> Lățimea
     unsigned long int m_rowsCount = 0;
 
-    int getColumnIndexByDbName(const std::string& fieldName);
+    int getColumnIndexByDbName(const std::string& fieldName) const;
     void refreshHeaderLabels();
 };
 

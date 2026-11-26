@@ -7,29 +7,46 @@
 
 /**
  * @brief Utilitar pentru dialogul standard Windows "Save As".
- * Nu moștenește vControl deoarece este un dialog de sistem efemer (modal).
  */
 class vSaveFileDialog {
 public:
     vSaveFileDialog(const std::wstring& title = L"Save File")
-        : m_title(title), m_filter(L"All Files\0*.*\0"), m_defExt(L"") {
+        : m_title(title), m_defExt(L"") {
+        // Folosim '|' în loc de '\0' pentru siguranță. La final punem '||'.
+        setFilterSafe(L"All Files (*.*)|*.*||");
     }
 
-    // Setează filtrele. Format: L"Nume\0*.ext\0AltNume\0*.alt\0"
-    void setFilter(const std::wstring& filter) { m_filter = filter; }
+    /**
+     * @brief Setează filtrele folosind '|' (pipe) ca separator.
+     * Metoda înlocuiește automat '|' cu caracterul invizibil '\0' necesar pentru Windows API.
+     * Ex: L"Nume|*.ext|AltNume|*.alt||"
+     */
+    void setFilterSafe(std::wstring rawFilter) {
+        for (auto& ch : rawFilter) {
+            if (ch == L'|') {
+                ch = L'\0';
+            }
+        }
+        m_filter = rawFilter;
+    }
 
-    // Setează extensia implicită (ex: L"csv")
+    // Setează extensia implicită (ex: L"xlsx")
     void setDefaultExtension(const std::wstring& ext) { m_defExt = ext; }
 
     /**
-     * @brief Deschide dialogul.
-     * @param parent Handle-ul ferestrei care va fi "blocată" de acest dialog.
-     * @return true dacă utilizatorul a apăsat OK, false la Cancel.
+     * @brief Configurează automat filtrele pentru opțiuni multiple.
      */
+    void setExportFilters() {
+        // Observă folosirea lui | (pipe) în loc de \0
+        setFilterSafe(L"Excel Workbook (*.xlsx)|*.xlsx|CSV File (*.csv)|*.csv|All Files (*.*)|*.*||");
+        m_defExt = L"xlsx";
+    }
+
     bool show(HWND parent = nullptr) {
         wchar_t szFile[MAX_PATH] = { 0 };
         OPENFILENAMEW ofn = { 0 };
-
+            ZeroMemory(&ofn, sizeof(ofn));
+            
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = parent;
         ofn.lpstrFile = szFile;
@@ -39,9 +56,7 @@ public:
         ofn.lpstrTitle = m_title.c_str();
         ofn.lpstrDefExt = m_defExt.empty() ? nullptr : m_defExt.c_str();
 
-        // OFN_OVERWRITEPROMPT: întreabă utilizatorul înainte de a suprascrie
-        // OFN_PATHMUSTEXIST: asigură că folderul există
-        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
 
         if (GetSaveFileNameW(&ofn)) {
             m_resultPath = szFile;
@@ -54,7 +69,7 @@ public:
 
 private:
     std::wstring m_title;
-    std::wstring m_filter;
+    std::wstring m_filter; // Aici va fi reținut șirul procesat corect
     std::wstring m_defExt;
     std::wstring m_resultPath;
 };

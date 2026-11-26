@@ -10,8 +10,6 @@
 class vPdfViewer {
 private:
     std::unique_ptr<vPdfViewerWindow> m_pWindow;
-    vPdfViewerWindow* m_windowPtr = nullptr;
-
     std::unique_ptr<vMenu> m_mainMenu;
 
     // Submeniuri create ca instanțe vMenu
@@ -34,9 +32,6 @@ public:
     bool loadFromFile(const std::wstring& filePath);
 
     vPdfViewerWindow* getWindow() const { return m_pWindow.get(); }
-
-    std::unique_ptr<vPdfViewerWindow> extractWindow();
-
 };
 
 #endif // VPDFVIEWER_HPP
