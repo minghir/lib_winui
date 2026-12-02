@@ -1,6 +1,14 @@
 ﻿#ifndef VGRID_HPP
 #define VGRID_HPP
 
+/*
+#ifndef WINVER
+#define WINVER 0x0601       // Windows 7 sau mai nou
+#endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
+*/
 
 #pragma once
 
@@ -62,10 +70,6 @@ public:
     std::map<std::wstring, std::wstring> getRowAsMap(int rowIndex) const;
     std::vector<std::wstring> getRowAsVector(int rowIndex) const;
 
-    // Ascunde o coloană setându-i lățimea la 0 și salvând lățimea anterioară (opțional pentru un eventual unhide)
-    void hideColumn(int columnIndex);
-    void unhideColumn(int columnIndex);
-
 protected:
 
     void autoFitColumn(int columnIndex);
@@ -99,8 +103,8 @@ protected:
     int m_columnIndex = 0; // Pentru a ține evidența numărului de coloane adăugate
     std::unordered_set<int> m_fixedColumns;
     std::vector<int> m_baseColumnWidths; // Stocăm lățimile originale aici
-    int m_sortedColumn = -1;      
-    bool m_sortAscending = true;   
+    int m_sortedColumn = -1;      // Adaugă asta
+    bool m_sortAscending = true;   // Adaugă asta
 
 };
 

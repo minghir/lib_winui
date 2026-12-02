@@ -1,11 +1,14 @@
 ﻿#include "win_diag.h"
 #include "vPdfViewer.hpp"
+#include "../ui/vApp.hpp"
 
 #include <vector>
 #include <cstdint>
 #include <iostream>
 #include <string>
 #include <fstream>
+
+
 
 
 void OpenPdfDiag(HWND parent, std::wstring pdf_file_path) {
@@ -210,7 +213,7 @@ void ClosePdfViewer() {
 		g_pPdfViewer = nullptr;
 	}
 }
-
+/*
 void OpenPdfWinFromFile(HINSTANCE hInstance, HWND parent, EventDispatcher& dispatcher, const std::wstring& filePath) {
 	// 1. Curățăm viewer-ul vechi dacă exista și fereastra a fost închisă
 	ClosePdfViewer();
@@ -234,6 +237,45 @@ void OpenPdfWinFromFile(HINSTANCE hInstance, HWND parent, EventDispatcher& dispa
 		std::vector<uint8_t> buffer(size);
 		if (file.read(reinterpret_cast<char*>(buffer.data()), size)) {
 			file.close(); // Am închis fișierul imediat! Discul este liber.
+
+			if (g_pPdfViewer->loadFromMemory(buffer)) {
+				return;
+			}
+		}
+		file.close();
+	}
+
+	// Fallback în caz că citirea în memorie nu a reușit
+	if (!g_pPdfViewer->loadFromFile(filePath)) {
+		MessageBoxA(parent, "Nu s-a putut încărca documentul PDF.", "Eroare", MB_OK | MB_ICONERROR);
+	}
+}
+*/
+
+void OpenPdfWinFromFile(HINSTANCE hInstance, HWND parent, EventDispatcher& dispatcher, const std::wstring& filePath) {
+	// 1. Curățăm viewer-ul vechi dacă exista și fereastra a fost închisă
+	ClosePdfViewer();
+
+	// 2. Creăm instanța nouă
+	// Dacă parent este NULL, fereastra va fi creată ca fereastră independentă (top-level)
+	g_pPdfViewer = new vPdfViewer(hInstance, dispatcher);
+
+	if (!g_pPdfViewer->create(parent, L"Raport ANC PDF")) {
+		MessageBoxA(parent, "Nu s-a putut crea fereastra PDF Viewer.", "Eroare", MB_OK | MB_ICONERROR);
+		delete g_pPdfViewer;
+		g_pPdfViewer = nullptr;
+		return;
+	}
+
+	// 3. Citim fișierul în memorie pentru a nu bloca discul
+	std::ifstream file(filePath, std::ios::binary | std::ios::ate);
+	if (file.is_open()) {
+		std::streamsize size = file.tellg();
+		file.seekg(0, std::ios::beg);
+
+		std::vector<uint8_t> buffer(size);
+		if (file.read(reinterpret_cast<char*>(buffer.data()), size)) {
+			file.close();
 
 			if (g_pPdfViewer->loadFromMemory(buffer)) {
 				return;

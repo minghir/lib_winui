@@ -11,8 +11,6 @@
 #include "vDbFormPanel.hpp"
 #include "vPopupMenu.hpp"
 
-#include "../tdocs/xlsxTemplate.hpp"
-
 #include <vector>
 #include <memory>
 #include <functional>
@@ -45,7 +43,6 @@ private:
     // Flag-uri de configurare
     bool m_isFilterable = true;
     bool m_isPaginable = true;
-    bool m_isSortable = true;
     bool m_isEditable = true;
     bool m_isExportable = true;
     bool m_hasStatusBar = false;
@@ -100,7 +97,6 @@ public:
 
 
     bool populate(const std::wstring& query, const std::string uniqueIdField = "id");
-    bool populateWithParams(const std::wstring& query, const std::vector<std::wstring>& params, const std::string uniqueIdField = "");
     void setUniqueIdField(std::string str) { m_uniqueIdField = str; }
     void createControls(HWND parent);
     //void createFilterControls(); // Noua metodă
@@ -140,7 +136,6 @@ public:
     void setExportable(bool exportable);
     void setPaginable(bool paginable);
     void setFilterable(bool filterable);
-    void setSortable(bool sortable);
 
     void applyFilters();
     void clearFilters();
@@ -156,22 +151,6 @@ public:
 
     std::wstring getLastFilteredQuery() {
         return m_lastFilteredQuery;
-    }
-
-    void setXlsxTemplate(std::shared_ptr<xlsxTemplate> tpl) {
-        m_xlsxTemplate = tpl;
-    }
-
-    void hideColumn(const std::string& dbColumnName) {
-        if (m_grid) {
-            m_grid->hideColumnByDbName(dbColumnName);
-        }
-    }
-
-    void unhideColumn(const std::string& dbColumnName) {
-        if (m_grid) {
-            m_grid->unhideColumnByDbName(dbColumnName);
-        }
     }
 
 protected:
@@ -190,8 +169,6 @@ private:
 
     std::string m_uniqueIdField;
     std::wstring m_uniqueIdValue;
-
-    std::vector<std::wstring> m_lastParams;
 
     LRESULT handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) override;
 
@@ -216,15 +193,6 @@ private:
     int m_sortedColumn = -1;
     bool m_sortAscending = true;
 
-    std::shared_ptr<xlsxTemplate> m_xlsxTemplate = nullptr;
-
-    std::wstring m_lastAppliedFilterClause = L"__INIT__";
-
-    std::wstring buildFilterClause() const;
-
-    std::wstring m_lastFilterClause;
-
-
     void updatePaginationButtonsState();
     void updateStatusWithSelection(int rowIndex);
 
@@ -233,14 +201,7 @@ private:
     void goToPrevPage();
     void goToNextPage();
     void goToLastPage();
-    //void runCountAsync(dbConnection* db, const std::wstring& countQuery, EventDispatcher* dispatcher, const std::string& controlId);
-    void runCountAsync(
-        dbConnection* db,
-        const std::wstring& countQuery,
-        const std::vector<std::wstring>& params, 
-        EventDispatcher* dispatcher,
-        const std::string& controlId
-    );
+    void runCountAsync(dbConnection* db, const std::wstring& countQuery, EventDispatcher* dispatcher, const std::string& controlId);
 
     void setupPagingControls();
     void setupActionControls();
@@ -258,8 +219,6 @@ private:
     bool exportToCsv();
 
     void showCellContent(int rowIndex, int colIndex, const std::wstring& content);
-
-    bool exportData();
 };
 
 #endif // VDBFILTEREDGRID_HPP

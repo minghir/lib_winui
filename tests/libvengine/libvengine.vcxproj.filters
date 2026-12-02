@@ -1,0 +1,67 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="Source Files">
+      <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
+      <Extensions>cpp;c;cc;cxx;c++;cppm;ixx;def;odl;idl;hpj;bat;asm;asmx</Extensions>
+    </Filter>
+    <Filter Include="vEngine">
+      <UniqueIdentifier>{307c6fa8-c3f0-437b-9d3a-778cf39b42fc}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="vengine_ffi.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\ui\ConsoleManager.cpp">
+      <Filter>vEngine</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\stringUtils.cpp">
+      <Filter>vEngine</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\..\src\vdb_engine\IQueryProvider.hpp">
+      <Filter>vEngine</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\vdb_engine\SqlKeyWords.hpp">
+      <Filter>vEngine</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\vdb_engine\vDatabase.hpp">
+      <Filter>vEngine</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\vdb_engine\vDataExporter.hpp">
+      <Filter>vEngine</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\vdb_engine\vEngine.hpp">
+      <Filter>vEngine</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\vdb_engine\vLocalQueryProvider.hpp">
+      <Filter>vEngine</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\vdb_engine\vSchema.hpp">
+      <Filter>vEngine</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\vdb_engine\vShellCommandParser.hpp">
+      <Filter>vEngine</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\vdb_engine\vSocketQueryProvider.hpp">
+      <Filter>vEngine</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\vdb_engine\vStorageManager.hpp">
+      <Filter>vEngine</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\vdb_engine\vTable.hpp">
+      <Filter>vEngine</Filter>
+    </ClInclude>
+    <ClInclude Include="vengine_ffi.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\ui\ConsoleManager.hpp">
+      <Filter>vEngine</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\stringUtils.hpp">
+      <Filter>vEngine</Filter>
+    </ClInclude>
+  </ItemGroup>
+</Project>

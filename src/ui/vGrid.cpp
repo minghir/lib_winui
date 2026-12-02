@@ -31,15 +31,11 @@ vGrid::vGrid(HINSTANCE hInstance, const std::string& id, int x, int y, int width
   //  ConsoleManager::getInstance().log(L"[vGrid::Constructor] Apelat pentru ID: " + std::wstring(id.begin(), id.end()));
 }
 
-/*
 vGrid::~vGrid() {
     if (m_hFontBold) {
         DeleteObject(m_hFontBold);
     }
 }
-*/
-
-vGrid::~vGrid() = default;
 
 // Metoda create - creează controlul ListView
 void vGrid::create(HWND parent) {
@@ -408,6 +404,75 @@ bool vGrid::isColumnFixed(int index) const {
     return m_fixedColumns.find(index) != m_fixedColumns.end();
 }
 
+/*
+void vGrid::resize() {
+    RECT rcGrid;
+    GetWindowRect(m_handle, &rcGrid);
+
+  
+
+    vControl::resize();
+    if (!m_handle) return;
+
+    
+
+
+    // 1. Setăm fontul
+    HFONT hFont = FontManager::getInstance().getFont(
+        m_fontName,
+        -MulDiv(m_baseFontSize, m_currentDpi, 72)
+    );
+
+    SendMessage(m_handle, WM_SETFONT, (WPARAM)hFont, TRUE);
+
+    HWND hHeader = (HWND)SendMessage(m_handle, LVM_GETHEADER, 0, 0);
+    if (hHeader) {
+        HFONT hHeaderFont = FontManager::getInstance().getFont(
+            m_fontName,
+            -MulDiv(m_baseFontSize, m_currentDpi, 72),
+            FW_BOLD
+        );
+        SendMessage(hHeader, WM_SETFONT, (WPARAM)hHeaderFont, TRUE);
+    }
+
+    // 2. Forțăm ListView-ul să proceseze fontul
+    UpdateWindow(m_handle);
+
+    // 3. Ajustăm header-ul
+    if (hHeader) {
+        RECT rect;
+        GetClientRect(m_handle, &rect);
+        int scaledHeaderHeight = MulDiv(25, m_currentDpi, 96);
+
+        SetWindowPos(hHeader, NULL, 0, 0,
+            rect.right - rect.left,
+            scaledHeaderHeight,
+            SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+
+    // 4. Aplicăm lățimile coloanelor
+    for (int i = 0; i < (int)m_baseColumnWidths.size(); ++i) {
+        
+        int scaledWidth = MulDiv(m_baseColumnWidths[i], m_currentDpi, 96);
+
+ // LOG_DEBUG(L"[vGrid] Resize pentru coloana:" + to_wstring<int>(i) + L"de la dim de baza:"+
+      //to_wstring<int>(m_baseColumnWidths[i]) +L" la dimensiune:  " + 
+      //to_wstring<int>(scaledWidth) + L" pentru DPI: "+ std::to_wstring(m_currentDpi));
+
+        ListView_SetColumnWidth(m_handle, i, scaledWidth);
+    }
+
+    InvalidateRect(m_handle, NULL, TRUE);
+
+
+    GetWindowRect(m_handle, &rcGrid);
+
+   
+    if (m_sortedColumn != -1) {
+        updateSortArrow(m_sortedColumn, m_sortAscending);
+    }
+}
+*/
 
 void vGrid::resize() {
     vControl::resize(); // Schimbă doar dimensiunea ferestrei
@@ -435,7 +500,7 @@ void vGrid::scale(int newDpi) {
     HWND hHeader = ListView_GetHeader(m_handle);
     if (hHeader) {
         // Distrugem fontul vechi
-        //if (m_hFontBold) DeleteObject(m_hFontBold);
+        if (m_hFontBold) DeleteObject(m_hFontBold);
 
         // Cerem de la manager un font identic cu cel din rânduri, dar cu FW_BOLD
         m_hFontBold = FontManager::getInstance().getScaledFont(
@@ -688,34 +753,4 @@ std::vector<std::wstring> vGrid::getRowAsVector(int rowIndex) const {
     }
 
     return rowData;
-}
-
-void vGrid::hideColumn(int columnIndex) {
-    HWND hwndList = getHandle(); // sau funcția ta care returnează HWND-ul listview-ului
-    if (!hwndList) return;
-
-    // Salvăm lățimea curentă înainte de o face 0, dacă e nevoie de unhiding ulterior
-    LVCOLUMN lvc = { 0 };
-    lvc.mask = LVCF_WIDTH;
-    if (Header_GetItem(ListView_GetHeader(hwndList), columnIndex, &lvc)) {
-        // Poți reține lățimea într-un map intern dacă vrei să o poți afișa la loc mai târziu
-    }
-
-    // Setăm lățimea coloanei la 0 în SysListView32
-    ListView_SetColumnWidth(hwndList, columnIndex, 0);
-
-    // O poți adăuga și ca coloană fixă să nu poată fi redimensionată accidental de utilizator
-    m_fixedColumns.insert(columnIndex);
-}
-
-void vGrid::unhideColumn(int columnIndex) {
-    HWND hwndList = getHandle();
-    if (!hwndList) return;
-
-    // 1. Setăm lățimea dorită (ex: 100 pixeli)
-    ListView_SetColumnWidth(hwndList, columnIndex, 100);
-
-    // 2. O scoatem din coloane fixe (dacă e cazul)
-    m_fixedColumns.erase(columnIndex);
-    autoFitColumn(columnIndex);
 }

@@ -7,6 +7,7 @@
 #include <windows.h>
 
 extern "C" {
+
 #include <mupdf/fitz.h>
 #include <mupdf/pdf.h>
 

@@ -109,22 +109,17 @@ struct vExternalColumnInfo {
 
 class dbConnection {
 private :
-protected:
-    std::wstring connectionString;
+    
 public:
     // Constructor
     dbConnection(const dbConnection&) = default;
 
     dbConnection() = default;
 
-    dbConnection(const std::string& type, const std::wstring& dsn) : connectionString(dsn) {};
+    dbConnection(const std::string& type, const std::wstring& dsn) {};
 
     // Destructor
     virtual ~dbConnection() {};
-
-    void setConnectionString(const std::wstring& connStr) {
-        connectionString = connStr;
-    }
 
     // Metodă pentru deschiderea bazei de date
     virtual bool openDatabase() = 0;
@@ -142,11 +137,6 @@ public:
     virtual bool execQuery(const std::wstring& query, const std::vector<std::wstring>& params, std::string stm_name = "default") = 0;
 
     virtual long long execCountQuery(const std::wstring& countQuery) = 0;
-    //virtual long long execCountQuery(const std::wstring& countQuery, const std::vector<std::wstring>& params) = 0; // NOU
-    virtual long long execCountQuery(const std::wstring& countQuery, const std::vector<std::wstring>& params) {
-        // Implementare default: ignoră parametrii și apelează varianta simplă
-        return execCountQuery(countQuery);
-    }
 
     virtual int getRowCount(std::string stm_name = "default") = 0;
     virtual const std::vector<std::wstring>& getColumnNames(std::string stm_name="default") = 0;

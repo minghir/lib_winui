@@ -1,25 +1,6 @@
 ﻿
 #include "ui\vDbApp.hpp"
-/*
-#include "ui\vMenu.hpp"
-#include "ui\vPanel.hpp"
-#include "ui\vLabel.hpp"
-#include "ui\vButton.hpp"
-#include "ui\vComboBox.hpp"
-#include "ui\vSpacer.hpp"
-#include "ui\vDbFormPanel.hpp"
-#include "ui\vDbEditDialog.hpp"
-#include "ui\vDbFilteredGrid.hpp"
-#include "ui\vDbSortableGrid.hpp"
-#include "ui\Layouts\Layouts.hpp"
-#include "ui\vDbAutoEditDialog.hpp"
-#include "ui\vTabControl.hpp"
-#include "ui\vCheckBox.hpp"
-#include "ui\vGroupBox.hpp"
-#include "ui\vRadioButton.hpp"
-#include "ui\vDatePicker.hpp"
-#include "ui\vSeparator.hpp"
-*/
+
 #include "dbConnection.hpp"
 #include "odbcConnection.hpp"
 #include "dbfConnection.hpp"
@@ -47,66 +28,68 @@ public:
     bool initConsole() override {
         vEngine engine;
         engine.init();
-        
-        engine.getDB()->addSchema(L"aviation");
 
-        vDataLoader loader(&engine);
-        
-        // Deschizi o conexiune DBF
-        //auto myDb = std::make_unique<dbfConnection>("dbf", );
-        dbfConnection dbfConn("DBF_NATIVE", L"./dbf/251228AL.dbf");
-        if (dbfConn.openDatabase()) {
-
-            // Folosești DataLoader pentru a "pompa" datele în Engine
-            
-            //loader.loadIntoTable(&dbfConn, L"Zboruri", L"aviation");
-            if (loader.loadIntoTable(&dbfConn, L"zboruri"))
-                dbfConn.closeDatabase();
-        }
-
-        dbfConnection dbfConn2("DBF_NATIVE", L"./dbf/ev20249.dbf");
-        if (dbfConn2.openDatabase()) {
-
-            // Folosești DataLoader pentru a "pompa" datele în Engine
-
-            if(loader.loadIntoTable(&dbfConn2, L"ev20249", L"aviation"))
-                dbfConn2.closeDatabase();
-        }
-        
-
-
-
-
-        /*
-        csvConnection csvConn("csv", L"./csv");
-        if (csvConn.openDatabase()) {
-
-            // Folosești DataLoader pentru a "pompa" datele în Engine
-
-            loader.loadIntoTable(&csvConn, L"csv_test", L"aviation");
-        }
-        */
-
-        // Dacă vrei LOCAL:
-        
-        
-        
-        // În viitor, dacă vrei prin SOCKET (fără să schimbi restul aplicației):
-        /*
-        vSocketQueryProvider socketProv("127.0.0.1", 8080);
-        vSqlShell shell(socketProv);
-        shell.run();
-        */
-
-        // Acum poți interoga tabelul prin Engine
-        //std::wstring query = L"SELECT ARCID, ADEP, ADES FROM aviation.Zboruri";
-        //std::wstring query = L"SELECT * FROM aviation.Zboruri";
-        //std::wstring query = L"SELECT * FROM aviation.ev20249";
-        //QueryResult res = engine.executeQuery(query);
+        // ... codul tău existent cu DBF ...
 
         vLocalQueryProvider localProv(engine);
         vSqlShell shell(localProv);
         shell.executeShellCommand(L"/load ./vdb/date.vdb");
+
+        // --- TEST VECTOR + JSON (după /load, ca să nu fie suprascris) ---
+        engine.getDB()->addSchema(L"brain");
+
+        auto memoriesTable = std::make_unique<vTable>(L"memories");
+        memoriesTable->addColumn(L"id", vDataType::Integer);
+        memoriesTable->addColumn(L"project_id", vDataType::Integer);
+        memoriesTable->addColumn(L"content", vDataType::Text);
+        memoriesTable->addColumn(L"content_type", vDataType::Text);
+        memoriesTable->addColumn(L"embedding_768", vDataType::Vector, 4);
+        memoriesTable->addColumn(L"meta", vDataType::Json);
+
+        memoriesTable->addRow({
+            1,
+            10,
+            L"Funcția parseSelect sparge interogarea SQL în clauze.",
+            L"function",
+            std::vector<float>{ 0.9f, 0.1f, 0.0f, 0.0f },
+            vJson{ LR"({"file":"SqlQueryParser.cpp","line":310})" }
+            });
+
+        memoriesTable->addRow({
+            2,
+            10,
+            L"vStorageManager serializează tabelele în format binar VDB1.",
+            L"source_code",
+            std::vector<float>{ 0.1f, 0.9f, 0.0f, 0.0f },
+            vJson{ LR"({"file":"vStorageManager.hpp","line":45})" }
+            });
+
+        memoriesTable->addRow({
+            3,
+            20,
+            L"RedApp gestionează tab-urile editorului în egui.",
+            L"source_code",
+            std::vector<float>{ 0.88f, 0.12f, 0.0f, 0.0f },
+            vJson{ LR"({"file":"app.rs","line":72})" }
+            });
+
+        engine.getDB()->addTableToSchema(L"brain", std::move(memoriesTable));
+
+        // Test căutare vectorială în C++
+        if (vTable* tbl = engine.getDB()->resolveTable(L"brain.memories")) {
+            int projCol = tbl->getColumnIndex(L"project_id");
+            std::vector<float> queryVec = { 0.85f, 0.15f, 0.0f, 0.0f };
+            auto hits = tbl->searchSimilar(L"embedding_768", queryVec, 2, 0.5, projCol, 10);
+
+            for (const auto& hit : hits) {
+                const auto& row = tbl->getData()[hit.rowIndex];
+                LOG_INFO(L"[VECTOR HIT] row=" + std::to_wstring(hit.rowIndex) +
+                    L" sim=" + std::to_wstring(hit.similarity) +
+                    L" -> " + std::get<std::wstring>(row[2]));
+            }
+        }
+        // --- END TEST ---
+
         shell.run(); // Această metodă blochează până la 'exit'
         return true;
     }

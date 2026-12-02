@@ -58,8 +58,7 @@ public:
 
 
     void loadFromXml();
-    virtual void onXmlLoaded() {};
-
+    
     void setupHandler(vControl* ctrl, const std::string& event, const std::string& funcName) {
         auto it = m_functionRegistry.find(funcName);
         if (it != m_functionRegistry.end()) {

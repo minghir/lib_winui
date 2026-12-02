@@ -91,7 +91,7 @@ public:
     // Exemplu: getAppSubPath(L"reports/situatii_periodice/situatii_periodice.xml")
     std::wstring getAppSubPath(const std::wstring& relativePath) const;
     std::string getAppSubPathA(const std::string& relativePath) const;
-    std::wstring getConfigAppPath() const;
+
 protected:
     // Gestionează proprietatea și ciclul de viață al obiectelor vWindow.
     EventDispatcher m_eventDispatcher;

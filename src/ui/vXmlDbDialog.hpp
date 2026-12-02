@@ -558,10 +558,6 @@ protected:
         return ctrl->getText();
     }
 
-    std::map<vControl*, std::wstring> getOriginalValues() {
-        return m_originalValues;
-    }
-
 };
 
 #endif

@@ -58,11 +58,9 @@ LRESULT CALLBACK EditSubclassProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lP
     }
 
     case WM_KEYDOWN:
-        if (wParam == VK_RETURN)
-            if( pEdit->getEditType() == EditType::SINGLE_LINE || pEdit->getEditType() == EditType::PASSWORD) {
-            //pEdit->getEventDispatcher().dispatch("lost_focus", pEdit->getId());
-            pEdit->getEventDispatcher().dispatch("return_pressed", pEdit->getId());
-            //SetFocus(GetParent(hWnd));
+        if (wParam == VK_RETURN &&  pEdit->getEditType() == EditType::SINGLE_LINE ) {
+            pEdit->getEventDispatcher().dispatch("lost_focus", pEdit->getId());
+            SetFocus(GetParent(hWnd));
             return 0;
         }
         else if (wParam == VK_RETURN && pEdit->getEditType() == EditType::CONSOLE_LINE) {

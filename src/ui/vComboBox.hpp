@@ -33,7 +33,6 @@ public:
     void scale(int newDpi) override;
 
     void setText(const std::wstring& text);
-    void setSelectedText(const std::wstring& text) { setText(text); }
 
     std::wstring getText() const { return  getSelectedText(); }
 

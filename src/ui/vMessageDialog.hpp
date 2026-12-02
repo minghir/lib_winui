@@ -30,25 +30,11 @@ private:
 public:
     LRESULT handleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) override {
         if (msg == WM_CLOSE) {
+            // Utilizatorul a apăsat X
             m_result = "cancel";
-            setModalActive(false);
-        }
-        // --- NOU: Interceptăm tastele Enter și Escape la nivel de dialog ---
-        else if (msg == WM_KEYDOWN) {
-            if (wParam == VK_RETURN) {
-                // Dacă utilizatorul apasă Enter, simulăm că a apăsat butonul principal (OK sau Da)
-                m_result = (m_buttonPanel && m_buttonPanel->getChild("msgdlg_btnYes_" + std::to_string(reinterpret_cast<size_t>(this)))) ? "yes" : "ok";
-                setModalActive(false);
-                this->hide();
-                return 0;
-            }
-            else if (wParam == VK_ESCAPE) {
-                // Dacă apasă Escape, închidem cu cancel/nu
-                m_result = "cancel";
-                setModalActive(false);
-                this->hide();
-                return 0;
-            }
+            setModalActive(false); // DEBLOCHEAZĂ bucla modală din show()
+            // Nu returnăm 0 aici dacă vWindow::handleMessage face DestroyWindow, 
+            // dar e mai sigur să lăsăm clasa de bază să curețe restul.
         }
         return vWindow::handleMessage(hwnd, msg, wParam, lParam);
     }
@@ -103,23 +89,6 @@ public:
 
             this->applyLayout();
             this->centerWindow();
-
-            // --- NOU: Setăm focusul pe butonul de OK (sau pe primul buton disponibil) ---
-            std::string targetBtnId = "";
-            if (buttons == MessageButtons::Ok || buttons == MessageButtons::OkCancel) {
-                targetBtnId = "msgdlg_btnOk_" + std::to_string(reinterpret_cast<size_t>(this));
-            }
-            else if (buttons == MessageButtons::YesNo) {
-                targetBtnId = "msgdlg_btnYes_" + std::to_string(reinterpret_cast<size_t>(this));
-            }
-
-            if (!targetBtnId.empty()) {
-                vControl* btnCtrl = this->findChild(targetBtnId);
-                if (btnCtrl && btnCtrl->getHandle()) {
-                    SetFocus(btnCtrl->getHandle());
-                }
-            }
-
         }
     }
 
@@ -147,7 +116,7 @@ public:
 
     std::string getResult() { return m_result; }
    
-/*
+
 static std::string show(const std::wstring& title, const std::wstring& message, MessageButtons buttons = MessageButtons::Ok) {
     EventDispatcher& disp = vApp::getAppInstance()->getEventDispatcher();
     HINSTANCE hInst = vApp::getAppInstance()->getInstance();
@@ -198,73 +167,6 @@ static std::string show(const std::wstring& title, const std::wstring& message, 
 
     return dlg.getResult();
 }
-*/
-
-    static std::string show(const std::wstring& title, const std::wstring& message, MessageButtons buttons = MessageButtons::Ok) {
-        EventDispatcher& disp = vApp::getAppInstance()->getEventDispatcher();
-        HINSTANCE hInst = vApp::getAppInstance()->getInstance();
-
-        HWND hParent = GetActiveWindow();
-        if (hParent == NULL) hParent = vApp::getAppInstance()->getMainWindow();
-
-        vMessageDialog dlg(hInst, disp, title, message, MessageType::Question, buttons);
-
-        // Blocăm părintele
-        if (hParent) EnableWindow(hParent, FALSE);
-
-        dlg.vWindow::show();
-        dlg.setModalActive(true);
-
-        MSG msg;
-        while (dlg.isModalActive() && IsWindow(dlg.getHandle())) {
-            if (GetMessage(&msg, nullptr, 0, 0)) {
-
-                // --- NOU: Interceptăm Enter și Escape înainte de IsDialogMessage ---
-                if (msg.message == WM_KEYDOWN && (msg.hwnd == dlg.getHandle() || IsChild(dlg.getHandle(), msg.hwnd))) {
-                    if (msg.wParam == VK_RETURN) {
-                        dlg.m_result = (dlg.m_buttonPanel && dlg.m_buttonPanel->getChild("msgdlg_btnYes_" + std::to_string(reinterpret_cast<size_t>(&dlg)))) ? "yes" : "ok";
-                        dlg.setModalActive(false);
-                        dlg.hide();
-                        continue; // Trecem peste buclă, închidem dialogul
-                    }
-                    else if (msg.wParam == VK_ESCAPE) {
-                        dlg.m_result = "cancel";
-                        dlg.setModalActive(false);
-                        dlg.hide();
-                        continue; // Trecem peste buclă, închidem dialogul
-                    }
-                }
-
-                if (!IsDialogMessage(dlg.getHandle(), &msg)) {
-                    TranslateMessage(&msg);
-                    DispatchMessage(&msg);
-                }
-                if (msg.message == WM_QUIT) {
-                    PostQuitMessage((int)msg.wParam);
-                    break;
-                }
-            }
-            else break;
-        }
-
-        // --- REPARAȚIA PENTRU FOCUS ---
-        if (hParent && IsWindow(hParent)) {
-            EnableWindow(hParent, TRUE);   // 1. Deblocăm
-
-            SetForegroundWindow(hParent);  // 2. Aducem în față
-            SetActiveWindow(hParent);      // 3. Activăm
-            SetFocus(hParent);             // 4. Focus tastatură
-        }
-
-        // Curățăm handler-ele folosind adresa obiectului dlg (unicitate)
-        std::string addr = std::to_string(reinterpret_cast<size_t>(&dlg));
-        disp.removeHandlers("msgdlg_btnOk_" + addr);
-        disp.removeHandlers("msgdlg_btnYes_" + addr);
-        disp.removeHandlers("msgdlg_btnNo_" + addr);
-        disp.removeHandlers("msgdlg_btnCancel_" + addr);
-
-        return dlg.getResult();
-    }
 
     bool isModalActive() const { return m_modalActive; }
     void setModalActive(bool active) { m_modalActive = active; }

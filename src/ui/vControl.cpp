@@ -22,6 +22,33 @@ int vControl::getWin32Id() const {
 
 
 // --- Constructors ---
+/*
+vControl::vControl(HINSTANCE hInst, const std::string& id, EventDispatcher& dispatcher)
+    : m_id(id), m_handle(nullptr), m_win32Id(ControlIdManager::allocate(id)),
+    m_base_x(0), m_base_y(0), m_base_width(0), m_base_height(0),
+    m_x(0), m_y(0), m_width(0), m_height(0),
+    m_dispatcher(dispatcher), m_parent(nullptr),
+    m_hInstance(hInst),
+    m_fontName(L"Segoe UI"), m_baseFontSize(12) {
+        scale(m_currentDpi);
+        scaleFont(m_currentDpi);
+        //setBackgroundColor(GetSysColor(COLOR_BTNFACE));
+        //LOG_DEBUG(L"vControl: new:" + str_to_wstr(m_id) + L"(" + std::to_wstring(m_win32Id) + L")");
+}
+
+vControl::vControl(HINSTANCE hInst, const std::string& id, int x, int y, int width, int height, EventDispatcher& dispatcher)
+    : m_id(id), m_handle(nullptr), m_win32Id(ControlIdManager::allocate(id)),
+    m_base_x(x), m_base_y(y), m_base_width(width), m_base_height(height),
+    m_x(x), m_y(y), m_width(width), m_height(height),
+    m_dispatcher(dispatcher), m_parent(nullptr),
+    m_hInstance(hInst),
+    m_fontName(L"Segoe UI"), m_baseFontSize(12) {
+            scale(m_currentDpi);
+            scaleFont(m_currentDpi);
+            //setBackgroundColor(GetSysColor(COLOR_BTNFACE));
+            //LOG_DEBUG(L"vControl: new:" + str_to_wstr(m_id) + L"(" + std::to_wstring(m_win32Id) + L")");
+    }
+    */
 
     // --- Primul Constructor ---
 vControl::vControl(HINSTANCE hInst, const std::string& id, EventDispatcher& dispatcher)
@@ -554,7 +581,6 @@ int vControl::getHeight() const { return m_height; }
 int vControl::getCurrentDpi() const { return  m_currentDpi;  }
 
 void vControl::resize() {
-    LOG_DEBUG(L"vControl:resize!");
     // Verifică dacă handle-ul ferestrei este valid
     if (m_handle && IsWindow(m_handle)) {
         /*

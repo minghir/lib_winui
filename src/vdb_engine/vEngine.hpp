@@ -135,10 +135,12 @@ public:
         QueryResult result;
         auto startTime = std::chrono::high_resolution_clock::now();
 
-        // 1. Parsare
-        SqlQueryParser parser(L"");
+        // 1. Parsare (constructorul default inițializează corect referința internă query)
+        SqlQueryParser parser;
         if (!parser.parse(sql)) {
-            result.errorMessage = L"SQL Syntax Error near: " + sql.substr(0, 10);
+            result.errorMessage = parser.getLastError().hasError
+                ? parser.getLastError().message
+                : (L"SQL Syntax Error near: " + sql.substr(0, 10));
             return result;
         }
 
@@ -154,27 +156,24 @@ public:
         bool selectAll = false;
 
         for (const auto& sqlCol : parser.getColumns()) {
-            if (sqlCol.alias == L"*") {
+            if (sqlCol.type == ColumnType::WILDCARD || sqlCol.rawExpression == L"*") {
                 selectAll = true;
                 break;
             }
 
-            // Conversie din string (parser) în wstring pentru index
-            //std::wstring colNameW(sqlCol.column.begin(), sqlCol.column.end());
-            int idx = table->getColumnIndex(sqlCol.alias);
+            // Căutăm după numele real al coloanei (rawExpression), nu după alias
+            int idx = table->getColumnIndex(sqlCol.rawExpression);
 
             if (idx != -1) {
                 projectionIndices.push_back(idx);
-                result.columns.push_back(table->getColumns()[idx]);
+                const auto& tableCol = table->getColumns()[idx];
+                result.columns.push_back(tableCol);
 
-                result.aliases.clear();
-                for (const auto& col : result.columns) {
-                    result.aliases.push_back(col.name);
-                }
-                //result.aliases.push_back(sqlCol.alias);
+                // Dacă utilizatorul a pus "AS alias", afișăm alias-ul; altfel numele coloanei
+                result.aliases.push_back(sqlCol.alias.empty() ? tableCol.name : sqlCol.alias);
             }
             else {
-                result.errorMessage = L"Unknown column name: " + sqlCol.alias;
+                result.errorMessage = L"Unknown column name: " + sqlCol.rawExpression;
                 return result;
             }
         }
@@ -183,19 +182,21 @@ public:
         if (selectAll) {
             result.columns = table->getColumns();
             result.aliases.clear();
+            result.aliases.reserve(result.columns.size());
             for (const auto& col : result.columns) {
                 result.aliases.push_back(col.name);
             }
-            result.data = table->getData(); // Copiază vectorul de vector<vValue>
+            result.data = table->getData();
         }
         else {
-            // Construim noul set de date tipizat
+            result.data.reserve(table->getData().size());
             for (const auto& fullRow : table->getData()) {
-                std::vector<vValue> projectedRow; // Schimbat din std::wstring
+                std::vector<vValue> projectedRow;
+                projectedRow.reserve(projectionIndices.size());
                 for (int idx : projectionIndices) {
-                    projectedRow.push_back(fullRow[idx]); // Transferăm variant-ul direct
+                    projectedRow.push_back(fullRow[idx]);
                 }
-                result.data.push_back(projectedRow);
+                result.data.push_back(std::move(projectedRow));
             }
         }
 
@@ -207,6 +208,7 @@ public:
 
         return result;
     }
+
     // 3. SHUTDOWN: Eliberare resurse
     void shutdown() {
         LOG_INFO(L"vEngine: Oprire sistem...");
@@ -291,7 +293,9 @@ public:
             case vDataType::Double:  cType = L"DOUBLE"; break;
             case vDataType::Integer: cType = L"INTEGER"; break;
             case vDataType::Text:    cType = L"TEXT"; break;
-            case vDataType::Boolean: cType = L"BOOLEAN"; break; // <--- Adaugă linia asta
+            case vDataType::Boolean: cType = L"BOOLEAN"; break;
+            case vDataType::Vector:  cType = L"VECTOR"; break;
+            case vDataType::Json:    cType = L"JSON"; break;
             default:                 cType = L"UNKNOWN"; break;
             }
             row.push_back(cType);

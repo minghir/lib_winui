@@ -63,8 +63,12 @@ private:
     static std::wstring vValueToSimpleString(const vValue& val) {
         return std::visit([](auto&& arg) -> std::wstring {
             using T = std::decay_t<decltype(arg)>;
-            if constexpr (std::is_same_v<T, std::monostate>) return L"";
-            else if constexpr (std::is_same_v<T, std::wstring>) return arg;
+            if constexpr (std::is_same_v<T, std::monostate>) {
+                return L"";
+            }
+            else if constexpr (std::is_same_v<T, std::wstring>) {
+                return arg;
+            }
             else if constexpr (std::is_same_v<T, double>) {
                 std::wstringstream ss;
                 ss << arg;
@@ -73,7 +77,27 @@ private:
             else if constexpr (std::is_same_v<T, bool>) {
                 return arg ? L"True" : L"False";
             }
-            else return std::to_wstring(arg);
+            else if constexpr (std::is_same_v<T, std::vector<float>>) {
+                if (arg.empty()) return L"[]";
+                std::wstringstream ss;
+                ss << L"[";
+                size_t preview = std::min<size_t>(arg.size(), 4);
+                for (size_t i = 0; i < preview; ++i) {
+                    if (i > 0) ss << L", ";
+                    ss << arg[i];
+                }
+                if (arg.size() > preview) {
+                    ss << L", ... (" << arg.size() << L" dims)";
+                }
+                ss << L"]";
+                return ss.str();
+            }
+            else if constexpr (std::is_same_v<T, vJson>) {
+                return arg.raw;
+            }
+            else {
+                return std::to_wstring(arg);
+            }
             }, val);
     }
 };

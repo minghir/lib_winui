@@ -6,7 +6,6 @@ std::wstring vSqlShell::vValueToString(const vValue& val) {
         using T = std::decay_t<decltype(arg)>;
 
         // 1. Gestionare NULL (monostate)
-        // Returnăm un string gol sau "NULL" pentru a nu strica query-urile viitoare
         if constexpr (std::is_same_v<T, std::monostate>) {
             return L"";
         }
@@ -21,12 +20,9 @@ std::wstring vSqlShell::vValueToString(const vValue& val) {
         // 4. Numere cu virgulă (double, float)
         else if constexpr (std::is_floating_point_v<T>) {
             std::wstringstream ss;
-            // setprecision(2) e bun pentru afișaj, dar dacă vrei precizie totală 
-            // poți scoate std::fixed
             ss << std::fixed << std::setprecision(2) << arg;
             std::wstring s = ss.str();
 
-            // Eliminăm zerourile inutile de la final (opțional)
             if (s.find(L'.') != std::wstring::npos) {
                 s.erase(s.find_last_not_of(L'0') + 1, std::wstring::npos);
                 if (s.back() == L'.') s.pop_back();
@@ -35,9 +31,29 @@ std::wstring vSqlShell::vValueToString(const vValue& val) {
         }
         // 5. Boolean
         else if constexpr (std::is_same_v<T, bool>) {
-            return arg ? L"1" : L"0"; // Returnăm 1/0 pentru compatibilitate SQL mai bună
+            return arg ? L"1" : L"0";
         }
-        // 6. Fallback
+        // 6. Vector (embeddings)
+        else if constexpr (std::is_same_v<T, std::vector<float>>) {
+            if (arg.empty()) return L"[]";
+            std::wstringstream ss;
+            ss << L"[";
+            size_t preview = (std::min<size_t>)(arg.size(), 4);
+            for (size_t i = 0; i < preview; ++i) {
+                if (i > 0) ss << L", ";
+                ss << std::fixed << std::setprecision(4) << arg[i];
+            }
+            if (arg.size() > preview) {
+                ss << L", ... (" << arg.size() << L" dims)";
+            }
+            ss << L"]";
+            return ss.str();
+        }
+        // 7. JSON
+        else if constexpr (std::is_same_v<T, vJson>) {
+            return arg.raw;
+        }
+        // 8. Fallback
         else {
             return L"";
         }

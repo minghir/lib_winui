@@ -220,28 +220,41 @@ private:
         out.write(reinterpret_cast<const char*>(&tag), sizeof(uint8_t));
 
         switch (tag) {
-        case 0: break; // monostate
-        case 1: writeWString(std::get<std::wstring>(val), out); break;
-        case 2: {
-            int v = std::get<int>(val);
-            out.write(reinterpret_cast<const char*>(&v), sizeof(int));
-            break;
-        }
-        case 3: {
-            double v = std::get<double>(val);
-            out.write(reinterpret_cast<const char*>(&v), sizeof(double));
-            break;
-        }
-        case 4: {
-            long long v = std::get<long long>(val);
-            out.write(reinterpret_cast<const char*>(&v), sizeof(long long));
-            break;
-        }
-        case 5: {
-            bool v = std::get<bool>(val);
-            out.write(reinterpret_cast<const char*>(&v), sizeof(bool));
-            break;
-        }
+            case 0: break; // monostate
+            case 1: writeWString(std::get<std::wstring>(val), out); break;
+            case 2: {
+                int v = std::get<int>(val);
+                out.write(reinterpret_cast<const char*>(&v), sizeof(int));
+                break;
+            }
+            case 3: {
+                double v = std::get<double>(val);
+                out.write(reinterpret_cast<const char*>(&v), sizeof(double));
+                break;
+            }
+            case 4: {
+                long long v = std::get<long long>(val);
+                out.write(reinterpret_cast<const char*>(&v), sizeof(long long));
+                break;
+            }
+            case 5: {
+                bool v = std::get<bool>(val);
+                out.write(reinterpret_cast<const char*>(&v), sizeof(bool));
+                break;
+            }
+            case 6: {
+                const auto& vec = std::get<std::vector<float>>(val);
+                uint32_t dim = static_cast<uint32_t>(vec.size());
+                out.write(reinterpret_cast<const char*>(&dim), sizeof(uint32_t));
+                if (dim > 0) {
+                    out.write(reinterpret_cast<const char*>(vec.data()), dim * sizeof(float));
+                }
+                break;
+            }
+            case 7: {
+                writeWString(std::get<vJson>(val).raw, out);
+                break;
+            }
         }
     }
     
@@ -262,8 +275,8 @@ private:
             return L"";
         }
 
-        // Protecție: Un nume de tabel/schemă n-ar trebui să aibă 1MB (500k caractere)
-        if (len > 500000) {
+        // Protecție: Un nume de tabel/schemă n-ar trebui să aibă 1MB (500k caractere)  
+        if (len > 10000000) {
             success = false;
             return L"";
         }
@@ -369,6 +382,23 @@ private:
             in.read(reinterpret_cast<char*>(&v), sizeof(bool));
             return v;
         }
+        case 6: {
+            uint32_t dim = 0;
+            if (!in.read(reinterpret_cast<char*>(&dim), sizeof(uint32_t)) || dim > 65536) {
+                success = false;
+                return std::monostate{};
+            }
+            std::vector<float> vec(dim);
+            if (dim > 0 && !in.read(reinterpret_cast<char*>(vec.data()), dim * sizeof(float))) {
+                success = false;
+                return std::monostate{};
+            }
+            return vec;
+        }
+        case 7: {
+            std::wstring raw = readWString(in, success);
+            return vJson{ std::move(raw) };
+        }
         default:
             success = false;
             return std::monostate{};
@@ -400,6 +430,18 @@ private:
             return true;
         case 5: in.seekg(sizeof(bool), std::ios::cur); 
             return true;
+        case 6: { // std::vector<float>
+            uint32_t dim = 0;
+            if (!in.read(reinterpret_cast<char*>(&dim), sizeof(uint32_t)) || dim > 65536) return false;
+            in.seekg(static_cast<std::streamoff>(dim) * sizeof(float), std::ios::cur);
+            return !in.fail();
+        }
+        case 7: { // vJson
+            uint32_t len = 0;
+            if (!in.read(reinterpret_cast<char*>(&len), sizeof(uint32_t))) return false;
+            in.seekg(static_cast<std::streamoff>(len) * sizeof(wchar_t), std::ios::cur);
+            return !in.fail();
+        }
         default:
             return false; // Tag necunoscut = fisier corupt
         }

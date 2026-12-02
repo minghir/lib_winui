@@ -39,6 +39,40 @@ void EventDispatcher::registerHandler(const std::string& id, UINT message, Event
 }
 
 
+/*
+bool EventDispatcher::dispatch(const std::string& id, UINT message) {
+
+//	ConsoleManager::getInstance().log(L"[EventDispatcher::dispatch(ID, MSG)] Încerc să declanșez evenimentul ID-Mesaj: '" + std::wstring(id.begin(), id.end()) + L"', Mesaj: " + std::to_wstring(message));
+
+//	ConsoleManager::getInstance().log(L"[EventDispatcher::dispatch(ID, MSG)] Adresa instanței EventDispatcher: " + std::to_wstring(reinterpret_cast<uintptr_t>(this)));
+
+
+
+	// Caută ID-ul controlului în harta principală.
+
+	auto it = m_handlers.find(id);
+
+	if (it != m_handlers.end()) {
+
+		// Dacă ID-ul este găsit, caută mesajul specific în sub-hartă.
+
+		auto mit = it->second.find(message);
+		if (mit != it->second.end()) {
+			//ConsoleManager::getInstance().log(L"[EventDispatcher::dispatch(ID, MSG)] Handler găsit pentru ID '" + std::wstring(id.begin(), id.end()) + L"', Mesaj " + std::to_wstring(message) + L". Execut callback-ul.");
+			mit->second(); // Execută funcția callback asociată.
+			return true;
+		}
+
+	}
+
+	//ConsoleManager::getInstance().log(L"[EventDispatcher::dispatch(ID, MSG)] Niciun handler găsit pentru ID '" + std::wstring(id.begin(), id.end()) + L"', Mesaj " + std::to_wstring(message) + L".");
+
+	return false; // Niciun handler găsit pentru perechea (ID, Mesaj).
+
+}
+
+*/
+
 bool EventDispatcher::dispatch(const std::string& id, UINT message) {
 //	LOG_DEBUG(L"[EventDispatcher] Dispatch WinAPI - ID: " + str_to_wstr(id) + L", MSG: " + std::to_wstring(message));
 
@@ -60,7 +94,7 @@ bool EventDispatcher::dispatch(const std::string& id, UINT message) {
 			}
 		}
 		else {
-			//LOG_WARNING(L"   [-] Controlul '" + str_to_wstr(id) + L"' este înregistrat, dar nu are handler pentru mesajul " + std::to_wstring(message));
+			LOG_WARNING(L"   [-] Controlul '" + str_to_wstr(id) + L"' este înregistrat, dar nu are handler pentru mesajul " + std::to_wstring(message));
 		}
 	}
 	else {
@@ -93,6 +127,39 @@ bool EventDispatcher::emit(const std::string& id) {
 // -----------------------------------------------------------------------------
 
 
+/*
+void EventDispatcher::registerHandler(const std::string& eventName, EventCallback callback) {
+
+	ConsoleManager::getInstance().log(L"[EventDispatcher::registerHandler(Generic)] Înregistrez handler pentru evenimentul generic: '" + std::wstring(eventName.begin(), eventName.end()) + L"'.");
+
+	ConsoleManager::getInstance().log(L"[EventDispatcher::registerHandler(Generic)] Adresa instanței EventDispatcher: " + std::to_wstring(reinterpret_cast<uintptr_t>(this)));
+
+
+
+	// Adaugă noul handler la vectorul de handleri pentru acest 'eventName'.
+
+	// Aceasta permite înregistrarea mai multor handleri pentru același eveniment generic.
+
+	m_genericHandlers[eventName].push_back(std::move(callback));
+
+
+
+	// Verificare pentru logare, pentru a confirma adăugarea.
+
+	if (m_genericHandlers.count(eventName)) {
+
+		ConsoleManager::getInstance().log(L"[EventDispatcher::registerHandler(Generic)] Evenimentul '" + std::wstring(eventName.begin(), eventName.end()) + L"' are acum " + std::to_wstring(m_genericHandlers[eventName].size()) + L" handler(i).");
+
+	}
+
+	else {
+
+		ConsoleManager::getInstance().log(L"[EventDispatcher::registerHandler(Generic)] EROARE: Evenimentul '" + std::wstring(eventName.begin(), eventName.end()) + L"' NU a apărut în m_genericHandlers după înregistrare.");
+
+	}
+
+}
+*/
 // Implementare pentru registerHandler(Nume Eveniment, Callback)
 void EventDispatcher::registerHandler(const std::string& eventName, EventCallback callback) {
 	//ConsoleManager::getInstance().log(L"[EventDispatcher::registerHandler(Generic Global)] Înregistrez handler global pentru '" +
@@ -100,7 +167,70 @@ void EventDispatcher::registerHandler(const std::string& eventName, EventCallbac
 
 	m_globalHandlers[eventName].push_back(std::move(callback));
 }
+/*
+// Implementare pentru dispatch(Nume Eveniment, ID Control)
+bool EventDispatcher::dispatch(const std::string & eventName, const std::string & controlId) {
+	ConsoleManager::getInstance().log(L"[EventDispatcher::dispatch(Generic, ID)] Încerc să declanșez '" +
+		std::wstring(eventName.begin(), eventName.end()) + L"' pentru controlul '" +
+		std::wstring(controlId.begin(), controlId.end()) + L"'.");
 
+	auto itEvent = m_controlSpecificHandlers.find(eventName);
+	if (itEvent != m_controlSpecificHandlers.end()) {
+		auto itControl = itEvent->second.find(controlId);
+		if (itControl != itEvent->second.end()) {
+			itControl->second(); // Execută callback-ul
+			return true;
+		}
+	}
+	return false;
+}
+*/
+
+/*
+bool EventDispatcher::dispatch(const std::string& eventName) {
+
+	ConsoleManager::getInstance().log(L"[EventDispatcher::dispatch(Generic)] Încerc să declanșez evenimentul generic: '" + std::wstring(eventName.begin(), eventName.end()) + L"'.");
+
+	ConsoleManager::getInstance().log(L"[EventDispatcher::dispatch(Generic)] Adresa instanței EventDispatcher: " + std::to_wstring(reinterpret_cast<uintptr_t>(this)));
+
+
+
+	// Caută numele evenimentului în harta handlerilor generici.
+
+	auto it = m_genericHandlers.find(eventName);
+
+	if (it != m_genericHandlers.end()) {
+
+		ConsoleManager::getInstance().log(L"[EventDispatcher::dispatch(Generic)] Handler(i) găsit(i) pentru evenimentul '" + std::wstring(eventName.begin(), eventName.end()) + L"'. Execut " + std::to_wstring(it->second.size()) + L" callback(uri)...");
+
+		// Iterăm prin toți handlerii înregistrați pentru acest 'eventName' și îi executăm.
+
+		for (const auto& callback : it->second) {
+
+			if (callback) { // Asigură-te că callback-ul nu este null.
+
+				callback();
+
+			}
+
+			else {
+
+				ConsoleManager::getInstance().log(L"[EventDispatcher::dispatch(Generic)] AVERTISMENT: S-a găsit un callback null pentru evenimentul '" + std::wstring(eventName.begin(), eventName.end()) + L"'.");
+
+			}
+
+		}
+
+		return true; // Cel puțin un handler a fost găsit (chiar dacă a fost null).
+
+	}
+
+	ConsoleManager::getInstance().log(L"[EventDispatcher::dispatch(Generic)] NICIUN HANDLER GĂSIT pentru evenimentul generic '" + std::wstring(eventName.begin(), eventName.end()) + L"'.");
+
+	return false; // Niciun handler găsit pentru acest 'eventName'.
+	
+}
+*/
 
 // Implementare pentru registerHandler(Nume Eveniment, ID Control, Callback)
 void EventDispatcher::registerHandler(const std::string& eventName, const std::string& controlId, EventCallback callback) {
@@ -112,6 +242,74 @@ void EventDispatcher::registerHandler(const std::string& eventName, const std::s
 	m_controlSpecificHandlers[eventName][controlId] = std::move(callback);
 }
 
+/*
+// Implementare pentru dispatch(Nume Eveniment)
+bool EventDispatcher::dispatch(const std::string& eventName) {
+	ConsoleManager::getInstance().log(L"[EventDispatcher::dispatch(Generic Global)] Încerc să declanșez '" +
+		std::wstring(eventName.begin(), eventName.end()) + L"' la nivel global.");
+
+	auto it = m_globalHandlers.find(eventName);
+	if (it != m_globalHandlers.end()) {
+		for (const auto& callback : it->second) {
+			if (callback) {
+				callback();
+			}
+		}
+		return true;
+	}
+	return false;
+}
+*/
+
+// Implement the single, consolidated dispatch method
+/*
+bool EventDispatcher::dispatch(const std::string& eventName, const std::string& controlId) {
+	LOG_DEBUG(L"[EventDispatcher] Dispatch simplu: " + str_to_wstr(eventName) + L" pentru ID: " + str_to_wstr(controlId));
+	// If controlId is not empty, look for a control-specific handler
+	if (!controlId.empty()) {
+		//ConsoleManager::getInstance().log(L"[EventDispatcher::dispatch] Attempting to dispatch '" +
+			//std::wstring(eventName.begin(), eventName.end()) + L"' for control '" +
+			//std::wstring(controlId.begin(), controlId.end()) + L"'.");
+
+		auto itEvent = m_controlSpecificHandlers.find(eventName);
+		if (itEvent != m_controlSpecificHandlers.end()) {
+			auto itControl = itEvent->second.find(controlId);
+			if (itControl != itEvent->second.end()) {
+				LOG_DEBUG(L"   [OK] Handler SPECIFIC găsit și executat.");
+				itControl->second(); // Execute the callback
+				return true;
+			}
+			else {
+				LOG_WARNING(L"   [!] Evenimentul '" + str_to_wstr(eventName) + L"' există, dar NU și pentru ID-ul '" + str_to_wstr(controlId) + L"'.");
+			}
+		}
+		else {
+			LOG_DEBUG(L"   [-] Nu există nicio înregistrare pentru evenimentul generic: " + str_to_wstr(eventName));
+		}
+	}
+
+	// If no controlId or no control-specific handler was found, look for global handlers
+	//ConsoleManager::getInstance().log(L"[EventDispatcher::dispatch] Attempting to dispatch global '" +
+		//std::wstring(eventName.begin(), eventName.end()) + L"'.");
+	auto it = m_globalHandlers.find(eventName);
+	if (it != m_globalHandlers.end()) {
+		LOG_DEBUG(L"   [Global] Execut handlere globale pentru: " + str_to_wstr(eventName));
+		for (const auto& callback : it->second) {
+			if (callback) {
+				callback();
+			}
+		}
+		return true;
+	}
+
+	//ConsoleManager::getInstance().log(L"[EventDispatcher::dispatch] No handler found for '" +
+		//std::wstring(eventName.begin(), eventName.end()) + L"' or its control '" +
+		//std::wstring(controlId.begin(), controlId.end()) + L"'.");
+	LOG_ERROR(L"   [FAIL] Niciun handler (specific sau global) găsit pentru: " + str_to_wstr(eventName));
+	
+	return false;
+}
+*/
 
 bool EventDispatcher::dispatch(const std::string& eventName, const std::string& controlId) {
 	LOG_DEBUG(L"[EventDispatcher] Dispatch: " + str_to_wstr(eventName) + L" | ID: " + str_to_wstr(controlId));
@@ -126,9 +324,6 @@ bool EventDispatcher::dispatch(const std::string& eventName, const std::string& 
 				itControl->second();
 				return true;
 			}
-		}
-		else {
-			LOG_ERROR(L"   [!] Evenimentul '" + str_to_wstr(eventName) + L"' există, dar ID-ul '" + str_to_wstr(controlId) + L"' NU e în listă!");
 		}
 	}
 

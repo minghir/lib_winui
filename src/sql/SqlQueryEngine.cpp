@@ -210,6 +210,7 @@ vConTable* vSqlEngine::findTableInUniverse(const std::wstring& nameOrAlias) {
 vConResult vSqlEngine::execute(const SqlQueryParser& parser) {
 
     const Query& q = parser.getQuery();
+    //const Query& q = getCurrentQuery();
 
     switch (q.type) {
     case QueryType::SELECT:
@@ -230,6 +231,7 @@ vConResult vSqlEngine::executeInsert(const SqlQueryParser& parser) {
 
     try {
         const Query& q = parser.getQuery();
+        //const Query& q = getCurrentQuery();
         if (m_sourceTables.empty())
             throw std::runtime_error("Tabelul tinta nu a putut fi incarcat.");
 
@@ -292,6 +294,7 @@ vConResult vSqlEngine::executeInsert(const SqlQueryParser& parser) {
 vConResult vSqlEngine::executeUpdate(const SqlQueryParser& parser) {
     vConResult result;
     const Query& q = parser.getQuery();
+    //const Query& q = getCurrentQuery();
     const vConTable& target = m_sourceTables[0]; // Tabela deja încărcată
 
     // Colectăm rândurile care trebuie modificate și valorile lor noi
@@ -325,6 +328,7 @@ vConResult vSqlEngine::executeDelete(const SqlQueryParser& parser) {
 
     try {
         const Query& q = parser.getQuery();
+        //const Query& q = getCurrentQuery();
         if (m_sourceTables.empty()) throw std::runtime_error("No target table.");
 
         const vConTable& target = m_sourceTables[0];
@@ -358,32 +362,80 @@ vConResult vSqlEngine::executeSelect(const SqlQueryParser& parser) {
 
     try {
         const Query& q = parser.getQuery();
-        if (m_sourceTables.empty()) throw std::runtime_error("No source tables available");
 
-        // --- STEP 0: CONSTRUCȚIA UNIVERSULUI (JOIN) ---
-        // Începem cu primul tabel
-        vConTable combinedSource = m_sourceTables[0];
+        // Verificăm dacă avem un query de tip Virtual Table (fără clauză FROM și fără Subquery)
+        // EX: SELECT 1+1
+        bool isVirtualTable = q.fromTable.name.empty() && q.fromTable.subSelect == nullptr;
 
-        // Aplicăm JOIN-urile rând pe rând
-        for (size_t i = 0; i < q.joins.size(); ++i) {
-            const JoinClause& join = q.joins[i];
+        vConTable workTable;
 
-            // Căutăm tabelul din dreapta în universul nostru după alias/nume
-            vConTable* rightTable = findTableInUniverse(join.table.getEffectiveName());
-            if (!rightTable) {
-                throw std::runtime_error("Table not found in universe: " + wstr_to_str(join.table.getEffectiveName()));
+        if (isVirtualTable) {
+            workTable.tableName = L"DUAL";
+            // Adăugăm un rând gol fictiv pentru ca buclele de evaluare să aibă context de rulare
+            workTable.records.push_back({});
+        }
+        else {
+            // --- STEP 0: CONSTRUCȚIA UNIVERSULUI (FROM + JOIN) ---
+            bool antiCartesianShield = false; // Scutul împotriva parser-ului
+
+            // 1. Verificăm dacă clauza FROM conține un SUBQUERY (Derived Table)
+            if (q.fromTable.subSelect != nullptr) {
+                // Instanțiem un motor izolat pentru a evalua subquery-ul interior
+                vSqlEngine subEngine(this->m_sourceTables, q.fromTable.subSelect);
+                vConResult subRes = subEngine.executeSubquery();
+
+                if (!subRes.success) {
+                    throw std::runtime_error("Eroare in subquery-ul din FROM: " + wstr_to_str(subRes.message));
+                }
+
+                // Tabelul rezultat devine baza noastră de lucru
+                workTable = std::move(subRes.table);
+
+                // Îi setăm alias-ul (ex: 'prs') ca să poată fi găsit corect de coloanele din SELECT
+                workTable.tableName = q.fromTable.alias.empty() ? L"SUBQUERY" : q.fromTable.alias;
+                workTable.tableAlias = workTable.tableName;
+
+                antiCartesianShield = true; // Activăm scutul
+            }
+            else {
+                // 2. Cazul clasic: tabel normal citit de pe disc (ex: FROM persoane)
+                vConTable* mainTable = findTableInUniverse(q.fromTable.getEffectiveName());
+                if (mainTable) {
+                    workTable = *mainTable;
+                }
+                else {
+                    // Fallback de siguranță legacy
+                    if (m_sourceTables.empty()) throw std::runtime_error("No source tables available");
+                    workTable = m_sourceTables[0];
+
+                    antiCartesianShield = true; // Activăm scutul pentru siguranță
+                }
             }
 
-            // Executăm îmbinarea (Nested Loop)
-            combinedSource = performJoin(combinedSource, *rightTable, join);
-        }
+            // 3. Aplicăm JOIN-urile rând pe rând (peste workTable-ul deja stabilit)
+            for (size_t i = 0; i < q.joins.size(); ++i) {
+                const JoinClause& join = q.joins[i];
 
-        // De acum înainte, tot motorul lucrează cu 'combinedSource' în loc de 'm_sourceTables[0]'
-        const vConTable& workTable = combinedSource;
+                vConTable* rightTable = findTableInUniverse(join.table.getEffectiveName());
+                if (!rightTable) {
+                    // Dacă e activ scutul și tabelul din join nu există fizic, îl sărim
+                    if (antiCartesianShield) continue;
+                    throw std::runtime_error("Table not found in universe: " + wstr_to_str(join.table.getEffectiveName()));
+                }
+
+                // --- HACK ANTI-CARTESIAN PENTRU PARSER ---
+                // Dacă parserul a generat un join fără clauză ON către tabelul de bază, îl ignorăm
+                if (antiCartesianShield && join.on_conditions.empty() &&
+                    !m_sourceTables.empty() && to_upper(rightTable->tableName) == to_upper(m_sourceTables[0].tableName)) {
+                    continue;
+                }
+
+                workTable = performJoin(workTable, *rightTable, join);
+            }
+        }
 
         // --- STEP 1: Pregătirea coloanelor (Expandare SELECT *) ---
         std::vector<QueryColumn> projectedColumns = expandWildcards(q.columns, workTable);
-       
 
         // --- STEP 2: Filtrare (WHERE) ---
         std::vector<const std::vector<std::wstring>*> filteredRows;
@@ -395,8 +447,8 @@ vConResult vSqlEngine::executeSelect(const SqlQueryParser& parser) {
             }
         }
 
-        // --- STEP 3: Sortare (ORDER BY + partial_sort optimization) ---
-        if (!q.order_clauses.empty()) {
+        // --- STEP 3: Sortare (ORDER BY) ---
+        if (!q.order_clauses.empty() && !isVirtualTable) {
             applySorting(filteredRows, q, workTable);
         }
 
@@ -406,16 +458,19 @@ vConResult vSqlEngine::executeSelect(const SqlQueryParser& parser) {
 
         // Stabilim coloanele finale (Headerele)
         for (const auto& col : projectedColumns) {
-            
             finalTable.columns.push_back(col.alias.empty() ? col.rawExpression : col.alias);
-            // Mapăm tipul de date (C, N, D etc.)
 
-            int srcIdx = workTable.getColumnIndex(to_upper(col.rawExpression));
-            if (srcIdx != -1) {
-                finalTable.columnTypes.push_back(workTable.columnTypes[srcIdx]);
+            if (!isVirtualTable) {
+                int srcIdx = workTable.getColumnIndex(to_upper(col.rawExpression));
+                if (srcIdx != -1) {
+                    finalTable.columnTypes.push_back(workTable.columnTypes[srcIdx]);
+                }
+                else {
+                    finalTable.columnTypes.push_back(L"C"); // Default Character
+                }
             }
             else {
-                finalTable.columnTypes.push_back(L"C"); // Default Character
+                finalTable.columnTypes.push_back(L"C"); // Default pentru Virtual Table
             }
         }
 
@@ -424,9 +479,8 @@ vConResult vSqlEngine::executeSelect(const SqlQueryParser& parser) {
             finalTable.records.push_back(*rowPtr);
         }
 
-        // --- STEP 5: EVALUAREA EXPRESIILOR (AICI ESTE CHEIA) ---
-        // Această metodă va detecta singură dacă e AGREGAT (1 rând) sau NORMAL (N rânduri)
-        evaluateExpressions(finalTable, workTable, projectedColumns);
+        // --- STEP 5: EVALUAREA EXPRESIILOR (AST / Legacy) ---
+        evaluateExpressions(q, finalTable, workTable, projectedColumns);
 
         // --- STEP 6: LIMIT/OFFSET ---
         applyLimitOffset(finalTable.records, q.limit, q.offset);
@@ -435,12 +489,15 @@ vConResult vSqlEngine::executeSelect(const SqlQueryParser& parser) {
         result.rowsAffected = result.table.records.size();
         result.success = true;
 
-        //return result;
-
     }
     catch (const std::exception& e) {
         result.success = false;
-        result.message = L"Execution Error: " + str_to_wstr(e.what());
+        std::wstring errorMsg = L"Execution Error: " + str_to_wstr(e.what());
+
+        // Afișăm eroarea direct în consola serverului
+        LOG_ERROR(errorMsg);
+
+        result.message = errorMsg;
     }
 
     auto end = std::chrono::high_resolution_clock::now();
@@ -479,90 +536,6 @@ bool vSqlEngine::evaluateJoinCondition(const JoinClause& join, const std::vector
     return true; // Toate condițiile ON au trecut
 }
 
-/*
-vConTable vSqlEngine::performJoin(const vConTable& left, const vConTable& right, const JoinClause& join) {
-    vConTable res;
-    res.tableName = L"JOIN_RESULT";
-
-    // --- CONSTRUCȚIA SCHEMEI (O SINGURĂ DATĂ) ---
-
-    // Tabel Stânga
-    std::wstring lPrefix = left.tableAlias.empty() ? to_upper(left.tableName) : to_upper(left.tableAlias);
-    for (size_t i = 0; i < left.columns.size(); ++i) {
-        res.columns.push_back(lPrefix + L"." + to_upper(left.columns[i]));
-        res.columnTypes.push_back(left.columnTypes[i]);
-    }
-
-    // Tabel Dreapta
-    std::wstring rPrefix = right.tableAlias.empty() ? to_upper(right.tableName) : to_upper(right.tableAlias);
-    for (size_t i = 0; i < right.columns.size(); ++i) {
-        res.columns.push_back(rPrefix + L"." + to_upper(right.columns[i]));
-        res.columnTypes.push_back(right.columnTypes[i]);
-    }
-
-    // --- CONSTRUCȚIA DATELOR (Nested Loop) ---
-    for (const auto& lRow : left.records) {
-        for (const auto& rRow : right.records) {
-            std::vector<std::wstring> combinedRow = lRow;
-            combinedRow.insert(combinedRow.end(), rRow.begin(), rRow.end());
-
-            // Aici evaluateJoinCondition va primi schema cu prefixe (PERSOANE.ID)
-            // și rândul de date combinat.
-            if (evaluateJoinCondition(join, combinedRow, res)) {
-                res.records.push_back(std::move(combinedRow));
-            }
-        }
-    }
-    return res;
-}
-*/
-/*
-vConTable vSqlEngine::performJoin(const vConTable& left, const vConTable& right, const JoinClause& join) {
-    vConTable res;
-    res.tableName = L"JOIN_RESULT";
-
-    // 1. Construim Metadata (Schema combinată)
-    // Păstrăm ordinea: coloanele din stânga, apoi cele din dreapta
-    auto addColumns = [&](const vConTable& source) {
-        // Folosim un prefix clar: TABEL.COLOANA
-        std::wstring prefix = source.tableAlias.empty() ? to_upper(source.tableName) : to_upper(source.tableAlias);
-        for (size_t i = 0; i < source.columns.size(); ++i) {
-            // --- CORECȚIE AICI: L"." în loc de L" ISO." ---
-            res.columns.push_back(prefix + L" ISO." + to_upper(source.columns[i])); // <--- ȘTERGE " ISO."
-            res.columns.push_back(prefix + L"." + to_upper(source.columns[i]));     // <--- AȘA E CORECT
-
-            res.columnTypes.push_back(source.columnTypes[i]);
-            res.columnWidths.push_back(source.columnWidths[i]);
-            res.columnDecimals.push_back(source.columnDecimals[i]);
-        }
-    };
-
-    addColumns(left);
-    addColumns(right);
-
-    // 2. NESTED LOOP JOIN
-    // Atenție la performanță: O(N * M)
-    for (const auto& lRow : left.records) {
-        for (const auto& rRow : right.records) {
-            std::vector<std::wstring> combinedRow = lRow;
-            combinedRow.insert(combinedRow.end(), rRow.begin(), rRow.end());
-
-            // 3. Verificăm condiția ON (ex: a.id = b.id_pers)
-            if (evaluateJoinCondition(join, combinedRow, res)) {
-                res.records.push_back(std::move(combinedRow));
-            }
-        }
-    }
-
-    // 4. Dacă este LEFT JOIN și nu s-a găsit nicio potrivire pentru lRow? 
-    // (Aici va trebui să adaugi logică pentru rânduri cu NULL-uri pe viitor)
-
-    return res;
-}
-void vSqlEngine::applyFilters(vConTable& workTable) {
-    
-}
-*/
 vConTable vSqlEngine::performJoin(const vConTable& left, const vConTable& right, const JoinClause& join) {
     vConTable res;
     res.tableName = L"JOIN_RESULT";
@@ -628,107 +601,44 @@ vConTable vSqlEngine::performJoin(const vConTable& left, const vConTable& right,
 }
 
 
-/*
-void vSqlEngine::evaluateExpressions(vConTable & workTable, const vConTable & sourceRef, const std::vector<QueryColumn>&projectedColumns) {
-    const auto& query = m_queryParser.getQuery();
+void vSqlEngine::evaluateExpressions(const Query& query, vConTable& targetTable, const vConTable& sourceRef, const std::vector<QueryColumn>& projectedColumns) {
 
-    // 1. Dacă NU avem GROUP BY și NU avem agregate, rămâne modul normal (deja implementat de tine)
-    if (query.group_clauses.empty() && !query.isAggregate()) {
-        for (auto& row : workTable.records) {
-            std::vector<std::wstring> processedRow;
-            for (const auto& col : projectedColumns) {
-                processedRow.push_back(resolveExpression(col.rawExpression, row, sourceRef));
+    // --- HELPER ELEGANT: Alege automat evaluarea prin AST (dacă există) sau fallback legacy ---
+    auto evalCol = [&](const QueryColumn& c, const std::vector<std::wstring>& r) -> std::wstring {
+        if (c.astRoot != nullptr) {
+            std::wstring val = evaluateASTNode(c.astRoot, r, sourceRef);
+            // Plasa de siguranță legacy fallback
+            if (val.empty() && c.astRoot->type == ExprNodeType::COLUMN_REF) {
+                val = resolveExpression(c.rawExpression, r, sourceRef);
             }
-            row = std::move(processedRow);
+            return val;
         }
-        return;
-    }
-
-    // 2. LOGICA DE GRUPARE (Bucketizing)
-    // Key: Valoarea grupului (ex: "YR"), Value: Listă de rânduri din acel grup
-    std::map<std::wstring, std::vector<std::vector<std::wstring>>> groups;
-
-    for (const auto& row : workTable.records) {
-        std::wstring groupKey = L"";
-        if (query.group_clauses.empty()) {
-            groupKey = L"GLOBAL"; // Pentru SUM total fără GROUP BY
-        }
-        else {
-            for (const auto& gc : query.group_clauses) {
-                groupKey += resolveExpression(gc.column.rawExpression, row, sourceRef) + L"|";
-            }
-        }
-        groups[groupKey].push_back(row);
-    }
-
-    // 3. GENERAREA REZULTATELOR DIN GRUPURI
-    std::vector<std::vector<std::wstring>> finalRecords;
-
-    for (auto& pair : groups) {
-        auto& groupRows = pair.second;
-        std::vector<std::wstring> resultRow(query.columns.size(), L"");
-
-        // Pentru fiecare coloană din SELECT
-        for (size_t i = 0; i < projectedColumns.size(); ++i) {
-            const auto& col = projectedColumns[i];
-
-            if (col.type == ColumnType::AGGREGATE) {
-                // Rulăm agregatorul peste toate rândurile din grup
-                std::wstring aggVal = L"";
-                for (const auto& row : groupRows) {
-                    std::wstring nextVal = (col.aggregateArg == L"*") ? L"" : resolveExpression(col.aggregateArg, row, sourceRef);
-                    auto it = m_aggHandlers.find(to_upper(col.aggregateFunc));
-                    if (it != m_aggHandlers.end()) {
-                        aggVal = it->second(aggVal, nextVal);
-                    }
-                }
-                resultRow[i] = aggVal;
-            }
-            else {
-                // Pentru coloane normale, luăm valoarea din primul rând al grupului
-                // (Standardul SQL cere ca aceste coloane să fie în GROUP BY)
-                resultRow[i] = resolveExpression(col.rawExpression, groupRows[0], sourceRef);
-            }
-        }
-
-        // --- FILTRARE HAVING (Pasul 4) ---
-        // În evaluateExpressions, zona de HAVING
-        if (query.havingRoot) {
-            // 1. Creăm un "context" temporar pentru coloane
-            // Mapăm numele expresiei la indexul ei din SELECT
-            std::map<std::wstring, size_t> projectionIndices;
-            for (size_t k = 0; k < projectedColumns.size(); ++k) {
-                projectionIndices[to_upper(projectedColumns[k].rawExpression)] = k;
-            }
-
-            // 2. Transmitem acest context către evaluateCondition
-            // Dacă evaluateCondition folosește un obiect de tip vConTable pentru structură:
-            vConTable tempTable;
-            for (auto& col : projectedColumns) tempTable.columns.push_back(col.rawExpression);
-
-            if (evaluateCondition(query.havingRoot, resultRow, tempTable)) {
-                finalRecords.push_back(resultRow);
-            }
-        }
-        else {
-            finalRecords.push_back(resultRow);
-        }
-    }
-
-    workTable.records = std::move(finalRecords);
-}
-*/
-/*
-void vSqlEngine::evaluateExpressions(vConTable& workTable, const vConTable& sourceRef, const std::vector<QueryColumn>& projectedColumns) {
-    const auto& query = m_queryParser.getQuery();
+        return resolveExpression(c.rawExpression, r, sourceRef);
+    };
 
     // 1. Mod normal (Fără agregare și fără GROUP BY)
     if (query.group_clauses.empty() && !query.isAggregate()) {
-        for (auto& row : workTable.records) {
+
+        // Cazul special: Virtual Table (ex: SELECT 1 + 2) - nu avem clauza FROM
+        if (targetTable.records.empty() && query.fromTable.name.empty() && query.fromTable.subSelect == nullptr) {
+            std::vector<std::wstring> singleRow; // rând gol fictiv
             std::vector<std::wstring> processedRow;
             for (const auto& col : projectedColumns) {
-                processedRow.push_back(resolveExpression(col.rawExpression, row, sourceRef));
+                processedRow.push_back(evalCol(col, singleRow));
             }
+            targetTable.records.push_back(processedRow);
+            return;
+        }
+
+        // Cazul clasic: SELECT calcul FROM tabel
+        // IMPORTANT: Iterăm peste rândurile existente în targetTable și le SUPRASCRIEM cu proiecția!
+        for (auto& row : targetTable.records) {
+            std::vector<std::wstring> processedRow;
+            for (const auto& col : projectedColumns) {
+                // Folosim 'row' care e deja un rând complet (după join/where) din sourceRef (workTable original)
+                processedRow.push_back(evalCol(col, row));
+            }
+            // Înlocuim rândul complet cu cel proiectat (doar coloanele cerute)
             row = std::move(processedRow);
         }
         return;
@@ -736,11 +646,11 @@ void vSqlEngine::evaluateExpressions(vConTable& workTable, const vConTable& sour
 
     // 2. LOGICA DE GRUPARE (Bucketizing)
     std::map<std::wstring, std::vector<std::vector<std::wstring>>> groups;
-    for (const auto& row : workTable.records) {
+    for (const auto& row : targetTable.records) {
         std::wstring groupKey = query.group_clauses.empty() ? L"GLOBAL" : L"";
         if (!query.group_clauses.empty()) {
             for (const auto& gc : query.group_clauses) {
-                groupKey += resolveExpression(gc.column.rawExpression, row, sourceRef) + L"|";
+                groupKey += evalCol(gc.column, row) + L"|";
             }
         }
         groups[groupKey].push_back(row);
@@ -762,121 +672,17 @@ void vSqlEngine::evaluateExpressions(vConTable& workTable, const vConTable& sour
                 std::wstring funcUpper = to_upper(col.aggregateFunc);
                 auto it = m_aggHandlers.find(funcUpper);
 
-                for (const auto& row : groupRows) {
-                    std::wstring nextVal = (col.aggregateArg == L"*") ? L"1" : resolveExpression(col.aggregateArg, row, sourceRef);
-                    if (it != m_aggHandlers.end()) {
-                        aggVal = it->second(aggVal, nextVal);
-                    }
-                }
-
-                // --- FAZA B: FINALIZARE (Specific pentru AVG) ---
-                if (funcUpper == L"AVG") {
-                    size_t sep = aggVal.find(L':');
-                    if (sep != std::wstring::npos) {
-                        // Extragem "suma:numar" și convertim în "suma/numar" pentru vmath
-                        std::string formula = std::string(aggVal.begin(), aggVal.end());
-                        std::replace(formula.begin(), formula.end(), ':', '/');
-
-                        // Apelăm engine-ul de math (evaluate_formula_fp)
-                        double result = evaluate_formula_fp(formula);
-
-                        // Formatăm rezultatul final
-                        std::wstringstream ss;
-                        ss << std::fixed << std::setprecision(4) << result;
-
-                        // Curățăm zerourile inutile de la final (opțional)
-                        std::wstring s = ss.str();
-                        s.erase(s.find_last_not_of(L'0') + 1, std::wstring::npos);
-                        if (!s.empty() && s.back() == L'.') s.pop_back();
-                        aggVal = s;
-                    }
-                }
-                resultRow[i] = aggVal;
-            }
-            else {
-                resultRow[i] = resolveExpression(col.rawExpression, groupRows[0], sourceRef);
-            }
-        }
-
-        // 4. FILTRARE HAVING
-        if (query.havingRoot) {
-            vConTable tempTable;
-            // Schema temporară pentru HAVING (numele coloanelor sunt expresiile brute)
-            for (auto& col : projectedColumns) tempTable.columns.push_back(col.rawExpression);
-
-            if (evaluateCondition(query.havingRoot, resultRow, tempTable)) {
-                finalRecords.push_back(resultRow);
-            }
-        }
-        else {
-            finalRecords.push_back(resultRow);
-        }
-    }
-
-    workTable.records = std::move(finalRecords);
-}
-*/
-
-void vSqlEngine::evaluateExpressions(vConTable& workTable, const vConTable& sourceRef, const std::vector<QueryColumn>& projectedColumns) {
-    const auto& query = m_queryParser.getQuery();
-
-    // 1. Mod normal (Fără agregare și fără GROUP BY)
-    if (query.group_clauses.empty() && !query.isAggregate()) {
-        for (auto& row : workTable.records) {
-            std::vector<std::wstring> processedRow;
-            for (const auto& col : projectedColumns) {
-                processedRow.push_back(resolveExpression(col.rawExpression, row, sourceRef));
-            }
-            row = std::move(processedRow);
-        }
-        return;
-    }
-
-    // 2. LOGICA DE GRUPARE (Bucketizing)
-    std::map<std::wstring, std::vector<std::vector<std::wstring>>> groups;
-    for (const auto& row : workTable.records) {
-        std::wstring groupKey = query.group_clauses.empty() ? L"GLOBAL" : L"";
-        if (!query.group_clauses.empty()) {
-            for (const auto& gc : query.group_clauses) {
-                groupKey += resolveExpression(gc.column.rawExpression, row, sourceRef) + L"|";
-            }
-        }
-        groups[groupKey].push_back(row);
-    }
-
-    // 3. GENERAREA REZULTATELOR DIN GRUPURI
-    std::vector<std::vector<std::wstring>> finalRecords;
-
-    for (auto& pair : groups) {
-        auto& groupRows = pair.second;
-        std::vector<std::wstring> resultRow(projectedColumns.size(), L"");
-
-        for (size_t i = 0; i < projectedColumns.size(); ++i) {
-            const auto& col = projectedColumns[i];
-
-            if (col.type == ColumnType::AGGREGATE) {
-                // --- FAZA A: ACUMULARE ---
-                std::wstring aggVal = L"";
-                std::wstring funcUpper = to_upper(col.aggregateFunc);
-                auto it = m_aggHandlers.find(funcUpper);
-
-                // Folosim noul splitSqlArguments pentru a separa argumentele (ex: nume, ', ')
                 std::vector<std::wstring> args = splitSqlArguments(col.aggregateArg);
 
                 for (const auto& row : groupRows) {
                     std::wstring nextVal;
 
                     if (funcUpper == L"STRING_AGG") {
-                        // Rezolvăm coloana (primul argument)
                         std::wstring data = (args.size() > 0) ? resolveExpression(args[0], row, sourceRef) : L"";
-                        // Separatorul rămâne brut (al doilea argument), va fi curățat în handler
                         std::wstring sep = (args.size() > 1) ? args[1] : L"', '";
-
-                        // Împachetăm folosind un delimitator intern care nu e folosit în SQL
                         nextVal = data + L"|SEP|" + sep;
                     }
                     else {
-                        // Logică standard pentru SUM, AVG, COUNT, MIN, MAX
                         nextVal = (col.aggregateArg == L"*") ? L"1" : resolveExpression(col.aggregateArg, row, sourceRef);
                     }
 
@@ -889,14 +695,12 @@ void vSqlEngine::evaluateExpressions(vConTable& workTable, const vConTable& sour
                 if (funcUpper == L"AVG") {
                     size_t sep = aggVal.find(L':');
                     if (sep != std::wstring::npos) {
-                        std::string formula = std::string(aggVal.begin(), aggVal.end());
-                        std::replace(formula.begin(), formula.end(), ':', '/');
-
-                        double result = evaluate_formula_fp(formula);
+                        double sum = std::stod(aggVal.substr(0, sep));
+                        long long count = std::stoll(aggVal.substr(sep + 1));
+                        double result = (count > 0) ? (sum / count) : 0.0;
 
                         std::wstringstream ss;
                         ss << std::fixed << std::setprecision(4) << result;
-
                         std::wstring s = ss.str();
                         s.erase(s.find_last_not_of(L'0') + 1, std::wstring::npos);
                         if (!s.empty() && s.back() == L'.') s.pop_back();
@@ -906,7 +710,7 @@ void vSqlEngine::evaluateExpressions(vConTable& workTable, const vConTable& sour
                 resultRow[i] = aggVal;
             }
             else {
-                resultRow[i] = resolveExpression(col.rawExpression, groupRows[0], sourceRef);
+                resultRow[i] = evalCol(col, groupRows[0]);
             }
         }
 
@@ -923,55 +727,10 @@ void vSqlEngine::evaluateExpressions(vConTable& workTable, const vConTable& sour
         }
     }
 
-    workTable.records = std::move(finalRecords);
+    // AICI ERA PROBLEMA! Acum suprascriem structura pe care o așteaptă executeSelect!
+    targetTable.records = std::move(finalRecords);
 }
 
-/*
-bool vSqlEngine::evaluateCondition(std::shared_ptr<WhereClause> node, const std::vector<std::wstring>& row, const vConTable& table) {
-    if (!node) return true;
-    bool result = false;
-
-    if (node->isGroup) {
-        if (node->groupConnector == L"AND") {
-            result = true; // Presupunem true pentru AND
-            for (auto& child : node->subClauses) {
-                if (!evaluateCondition(child, row, table)) {
-                    result = false;
-                    break;
-                }
-            }
-        }
-        else { // OR
-            result = false;
-            for (auto& child : node->subClauses) {
-                if (evaluateCondition(child, row, table)) {
-                    result = true;
-                    break;
-                }
-            }
-        }
-    }
-    else {
-        // --- LOGICA PENTRU LEAF ---
-        std::wstring left = wstr_trim(resolveExpression(node->leftOperand.rawExpression, row, table));
-        std::wstring right = wstr_trim(resolveExpression(node->rightOperand.rawExpression, row, table));
-
-        auto it = m_opHandlers.find(to_upper(node->oper));
-        if (it != m_opHandlers.end()) {
-            result = it->second(left, right);
-        }
-        else {
-            // Dacă ai NOT LIKE implementat ca operator separat, 
-            // el va fi găsit aici. Dacă nu, intră pe false.
-            LOG_ERROR(L"Operator necunoscut: " + node->oper);
-            result = false;
-        }
-    }
-
-    // ACUM negația funcționează pentru TOATE tipurile de noduri
-    return node->isNegated ? !result : result;
-}
-*/
 
 // În SqlQueryEngine.cpp
 bool vSqlEngine::evaluateCondition(
@@ -1005,12 +764,26 @@ bool vSqlEngine::evaluateCondition(
             }
         }
     }
+    
     else {
-        // --- LOGICA PENTRU LEAF ---
-        // Aici e cheia: resolveExpression trebuie să încerce să rezolve 
-        // întâi în 'table', apoi în 'outerTable'
-        std::wstring left = wstr_trim(resolveExpressionWithContext(node->leftOperand.rawExpression, row, table, outerRow, outerTable));
-        std::wstring right = wstr_trim(resolveExpressionWithContext(node->rightOperand.rawExpression, row, table, outerRow, outerTable));
+        // --- LOGICA PENTRU LEAF BAZATĂ PE AST ---
+        std::wstring left, right;
+
+        // Partea Stângă: Evaluăm prin AST dacă există, altfel fallback pe context
+        if (node->leftOperand.astRoot) {
+            left = wstr_trim(evaluateASTNode(node->leftOperand.astRoot, row, table));
+        }
+        else {
+            left = wstr_trim(resolveExpressionWithContext(node->leftOperand.rawExpression, row, table, outerRow, outerTable));
+        }
+
+        // Partea Dreaptă: Evaluăm prin AST (Aici rulează subquery-ul nostru!)
+        if (node->rightOperand.astRoot) {
+            right = wstr_trim(evaluateASTNode(node->rightOperand.astRoot, row, table));
+        }
+        else {
+            right = wstr_trim(resolveExpressionWithContext(node->rightOperand.rawExpression, row, table, outerRow, outerTable));
+        }
 
         auto it = m_opHandlers.find(to_upper(node->oper));
         if (it != m_opHandlers.end()) {
@@ -1051,622 +824,7 @@ std::vector<std::wstring> vSqlEngine::splitSqlArguments(const std::wstring& s) {
     return args;
 }
 
-/*
-std::wstring vSqlEngine::resolveExpression(std::wstring expr, const std::vector<std::wstring>& row, const vConTable& table) {
-    // 1. Pregătire: curățăm spațiile albe
-    expr = wstr_trim(expr);
-    if (expr.empty()) return L"";
 
-    // 2. Verificăm dacă este un literal STRING (între ghilimele simple sau duble)
-    // Exemplu: 'Bucuresti' sau "airport" (ca valoare)
-    if (expr.size() >= 2 &&
-        ((expr.front() == L'\'' && expr.back() == L'\'') ||
-            (expr.front() == L'\"' && expr.back() == L'\"'))) {
-        return expr.substr(1, expr.size() - 2);
-    }
-
-    // 3. Detecție și Procesare FUNCȚII: NUME(...)
-    size_t openParen = expr.find(L'(');
-    size_t closeParen = expr.find_last_of(L')');
-
-    if (openParen != std::wstring::npos && closeParen != std::wstring::npos && closeParen > openParen) {
-        std::wstring funcName = to_upper(wstr_trim(expr.substr(0, openParen)));
-        std::wstring inner = expr.substr(openParen + 1, closeParen - openParen - 1);
-
-        // --- CAZ SPECIAL: TYPE() ---
-        // Nu putem folosi handlerele normale aici pentru că avem nevoie de coloană, nu de valoare
-        // -- - CAZ SPECIAL : TYPE()-- -
-            if (funcName == L"TYPE") {
-                // Folosim variabila 'inner' care este deja definită mai sus
-                std::vector<std::wstring> rawArgs = splitSqlArguments(inner);
-                if (rawArgs.empty()) return L"U";
-
-                // 2. Curățăm numele coloanei (primul argument al funcției TYPE)
-                std::wstring colName = wstr_trim(rawArgs[0]);
-                std::wstring upperCol = to_upper(colName);
-
-                // 3. Căutăm în schema tabelului
-                int idx = table.getColumnIndex(upperCol);
-                if (idx != -1) {
-                    // Verificăm dacă avem tipuri de coloane definite
-                    if (idx < (int)table.columnTypes.size()) {
-                        wchar_t typeCode = table.columnTypes[idx][0];
-                        switch (typeCode) {
-                        case L'C': return L"Character";
-                        case L'N': return L"Numeric";
-                        case L'D': return L"Date";
-                        case L'L': return L"Logical";
-                        case L'M': return L"Memo";
-                        default:   return table.columnTypes[idx];
-                        }
-                    }
-                }
-
-                // 4. Dacă nu e coloană, verificăm dacă e literal
-                if (colName.size() >= 2 && (colName.front() == L'\'' || colName.front() == L'\"'))
-                    return L"Literal String";
-
-                // Verificare simplă dacă e număr
-                if (!colName.empty() && (::iswdigit(colName[0]) || colName[0] == L'-'))
-                    return L"Literal Number";
-
-                return L"Unknown";
-            }
-
-        // --- RECURSIVITATE PENTRU ARGUMENTE ---
-        // Împărțim "inner" (conținutul parantezelor) în argumente individuale
-        std::vector<std::wstring> rawArgs = splitSqlArguments(inner);
-        std::vector<std::wstring> resolvedArgs;
-
-        for (const auto& arg : rawArgs) {
-            // Fiecare argument este re-evaluat (permite funcții în funcții)
-            resolvedArgs.push_back(resolveExpression(arg, row, table));
-        }
-
-        // --- EXECUTARE HANDLER ---
-        // Căutăm în map-ul înregistrat în registerHandlers()
-        auto it = m_funcHandlers.find(funcName);
-        if (it != m_funcHandlers.end()) {
-            return it->second(resolvedArgs);
-        }
-
-        // Dacă am ajuns aici, funcția nu este cunoscută
-        return L"";
-    }
-
-    // 4. Căutare COLOANĂ (Case-Insensitive)
-    // Normalizăm input-ul la UPPER pentru a se potrivi cu coloanele din DBF
-    std::wstring upperExpr = expr;
-    std::transform(upperExpr.begin(), upperExpr.end(), upperExpr.begin(), ::towupper);
-
-    int colIdx = table.getColumnIndex(upperExpr);
-    if (colIdx != -1) {
-        // Dacă indexul coloanei este valid, returnăm valoarea din rândul curent
-        return (colIdx < (int)row.size()) ? row[colIdx] : L"";
-    }
-
-    // 5. FALLBACK FINAL
-    // Dacă nu e nici funcție, nici coloană, nici literal cu ghilimele,
-    // este o constantă numerică (ex: 10) sau un literal ne-citat.
-    return expr;
-}
-*/
-/*
-std::wstring vSqlEngine::resolveExpression(std::wstring expr, const std::vector<std::wstring>& row, const vConTable& table) {
-    // 1. Pregătire: curățăm spațiile albe
-    expr = wstr_trim(expr);
-    if (expr.empty()) return L"";
-
-    // 2. PRIORITATE: Căutare COLOANĂ (Case-Insensitive)
-    // Verificăm dacă 'expr' este pur și simplu numele unei coloane din tabel.
-    // Important pentru HAVING (unde COUNT(*) este deja un nume de coloană cu valoare calculată).
-    std::wstring upperExpr = to_upper(expr);
-    int colIdx = table.getColumnIndex(upperExpr);
-    if (colIdx != -1) {
-        return (colIdx < (int)row.size()) ? row[colIdx] : L"";
-    }
-
-    // 3. Verificăm dacă este un literal STRING (între ghilimele)
-    if (expr.size() >= 2 &&
-        ((expr.front() == L'\'' && expr.back() == L'\'') ||
-            (expr.front() == L'\"' && expr.back() == L'\"'))) {
-        return expr.substr(1, expr.size() - 2);
-    }
-
-    // 4. Detecție și Procesare FUNCȚII: NUME(...)
-    size_t openParen = expr.find(L'(');
-    size_t closeParen = expr.find_last_of(L')');
-
-    if (openParen != std::wstring::npos && closeParen != std::wstring::npos && closeParen > openParen) {
-    
-        std::wstring funcName = to_upper(wstr_trim(expr.substr(0, openParen)));
-        std::wstring inner = expr.substr(openParen + 1, closeParen - openParen - 1);
-        
-
-        // --- CAZ SPECIAL: TYPE() ---
-        if (funcName == L"TYPE") {
-            std::vector<std::wstring> rawArgs = splitSqlArguments(inner);
-            if (rawArgs.empty()) return L"U";
-
-            std::wstring arg = wstr_trim(rawArgs[0]);
-
-            // 1. Dacă argumentul e o altă funcție (ex: TYPE(UPPER(...)))
-            if (arg.find(L'(') != std::wstring::npos) {
-                // O evaluăm, dar știm că majoritatea funcțiilor returnează Character
-                // (Sau poți face o logică mai complexă aici ulterior)
-                return L"Character";
-            }
-
-            // 2. Dacă e coloană
-            int colIdx = table.getColumnIndex(to_upper(arg));
-            if (colIdx != -1 && colIdx < (int)table.columnTypes.size()) {
-                wchar_t typeCode = table.columnTypes[colIdx][0];
-                switch (typeCode) {
-                case L'C': return L"Character";
-                case L'N': return L"Numeric";
-                case L'D': return L"Date";
-                case L'L': return L"Logical";
-                case L'M': return L"Memo";
-                default:   return table.columnTypes[colIdx];
-                }
-            }
-
-            // 3. Fallback pentru literali
-            if (arg.size() >= 1 && (arg.front() == L'\'' || arg.front() == L'\"'))
-                return L"Literal String";
-            if (!arg.empty() && (::iswdigit(arg[0]) || arg[0] == L'-'))
-                return L"Literal Number";
-
-            return L"Unknown";
-        }
-
-        // --- RECURSIVITATE PENTRU ARGUMENTE (Nested Functions) ---
-        std::vector<std::wstring> rawArgs = splitSqlArguments(inner);
-        std::vector<std::wstring> resolvedArgs;
-
-        for (const auto& arg : rawArgs) {
-            // Permite apeluri de tipul UPPER(SUBSTR(Column, 1, 3))
-            resolvedArgs.push_back(resolveExpression(arg, row, table));
-        }
-
-        // --- EXECUTARE HANDLER FUNCȚIE ---
-        auto it = m_funcHandlers.find(funcName);
-        if (it != m_funcHandlers.end()) {
-            return it->second(resolvedArgs);
-        }
-
-        return L""; // Funcție necunoscută
-    }
-
-    // 5. FALLBACK FINAL
-    // Dacă nu e coloană, funcție sau string citat, e probabil un număr sau o constantă.
-    return expr;
-}
-*/
-
-/*
-std::wstring vSqlEngine::resolveExpression(std::wstring expr, const std::vector<std::wstring>& row, const vConTable& table) {
-    expr = wstr_trim(expr);
-    if (expr.empty()) return L"";
-
-    bool reevaluate = true;
-    int depth = 0;
-
-    while (reevaluate && depth < 10) {
-        depth++;
-        reevaluate = false;
-
-        // 1. CURĂȚARE PARANTEZE "PARAZITE" (pentru cazul (p.ID = r.IDPERS) )
-        bool changed = false;
-        if (!expr.empty() && expr.front() == L'(') {
-            // Verificăm dacă e început de funcție sau doar o paranteză de grupare rătăcită
-            size_t openParen = expr.find(L'(');
-            // Dacă paranteza e la început, verificăm dacă înainte de ea există un nume de funcție
-            // În contextul în care expr începe cu '(', openParen e 0, deci nu e funcție
-            if (openParen == 0) {
-                expr.erase(0, 1);
-                changed = true;
-            }
-        }
-        if (!expr.empty() && expr.back() == L')') {
-            // Scoatem paranteza de la final DOAR dacă nu am detectat o funcție validă mai jos
-            // sau dacă am scos deja una din față
-            expr.pop_back();
-            changed = true;
-        }
-
-        if (changed) {
-            expr = wstr_trim(expr);
-            reevaluate = true;
-            continue;
-        }
-
-        // 2. IDENTIFICARE COLOANĂ (Prioritate maximă după curățare)
-        int colIdx = table.getColumnIndex(to_upper(expr));
-        if (colIdx != -1) {
-            // Returnăm valoarea sau string gol dacă rândul e de padding (JOIN)
-            return (colIdx < (int)row.size()) ? row[colIdx] : L"";
-        }
-
-        // 3. LOGICĂ FUNCȚII (Inclusiv TYPE() și recursivitate)
-        size_t openParen = expr.find(L'(');
-        size_t lastParen = expr.find_last_of(L')');
-
-        if (openParen != std::wstring::npos && lastParen != std::wstring::npos && lastParen > openParen) {
-            std::wstring funcName = to_upper(wstr_trim(expr.substr(0, openParen)));
-            std::wstring inner = expr.substr(openParen + 1, lastParen - openParen - 1);
-
-            // --- IMPLEMENTARE TYPE() ---
-            if (funcName == L"TYPE") {
-                std::wstring arg = wstr_trim(inner);
-                // Eliminăm ghilimelele dacă există: TYPE("NUME") -> NUME
-                if (arg.size() >= 2 && (arg.front() == L'\'' || arg.front() == L'\"'))
-                    arg = arg.substr(1, arg.size() - 2);
-
-                int cIdx = table.getColumnIndex(to_upper(arg));
-                if (cIdx != -1) {
-                    // Dacă rândul e invalid/gol la acel index, e Undefined (specific JOIN-urilor)
-                    if (cIdx >= row.size() || row[cIdx].empty()) return L"U";
-
-                    // Returnăm tipul coloanei din metadata tabelului
-                    if (!table.columnTypes.empty() && cIdx < table.columnTypes.size()) {
-                        return table.columnTypes[cIdx]; // Returnează 'C', 'N', etc.
-                    }
-                }
-                return L"U";
-            }
-
-            // --- RECURSIVITATE PENTRU ALTE FUNCȚII ---
-            std::vector<std::wstring> rawArgs = splitSqlArguments(inner);
-            std::vector<std::wstring> resolvedArgs;
-            for (const auto& a : rawArgs) {
-                resolvedArgs.push_back(resolveExpression(a, row, table));
-            }
-
-            auto it = m_funcHandlers.find(funcName);
-            if (it != m_funcHandlers.end()) {
-                return it->second(resolvedArgs);
-            }
-            return L""; // Funcție necunoscută
-        }
-
-        // 4. LITERALI STRING
-        if (expr.size() >= 2 && ((expr.front() == L'\'' && expr.back() == L'\'') || (expr.front() == L'\"' && expr.back() == L'\"'))) {
-            return expr.substr(1, expr.size() - 2);
-        }
-    }
-
-    return expr; // Fallback: numere sau text neschimbat
-}
-*/
-/*
-std::wstring vSqlEngine::resolveExpression(std::wstring expr, const std::vector<std::wstring>& row, const vConTable& table) {
-    expr = wstr_trim(expr);
-    if (expr.empty()) return L"";
-
-    bool reevaluate = true;
-    int safety_net = 0;
-
-    // Loop-ul de re-evaluare pentru a gestiona paranteze multiple sau funcții imbricate
-    while (reevaluate && safety_net < 10) {
-        reevaluate = false;
-        safety_net++;
-
-        // 1. CURĂȚARE PARANTEZE ORFANE (Protecție pentru JOIN ON (a=b) )
-        // Dacă string-ul începe cu '(' dar nu se termină cu ')' (ex: "(persoane.ID")
-        // Sau invers (ex: "rude.IDPERS)"), le eliminăm.
-        if (!expr.empty() && expr.front() == L'(') {
-            // Verificăm dacă e un apel de funcție: "UPPER(" nu trebuie tăiat
-            // Dar "(ID" trebuie curățat
-            size_t openP = expr.find(L'(');
-            if (openP == 0 && (expr.find(L')') == std::wstring::npos || expr.find(L' ') != std::wstring::npos)) {
-                expr.erase(0, 1);
-                expr = wstr_trim(expr);
-                reevaluate = true;
-            }
-        }
-        if (!expr.empty() && expr.back() == L')') {
-            if (expr.find(L'(') == std::wstring::npos) {
-                expr.pop_back();
-                expr = wstr_trim(expr);
-                reevaluate = true;
-            }
-        }
-
-        if (reevaluate) continue; // Reluăm dacă am curățat ceva
-
-        // 2. IDENTIFICARE COLOANĂ (Cea mai importantă parte)
-        int colIdx = table.getColumnIndex(to_upper(expr));
-        if (colIdx != -1) {
-            return (colIdx < (int)row.size()) ? row[colIdx] : L"";
-        }
-
-        // 3. LOGICĂ FUNCȚII (Inspecție vs Transformare)
-        size_t openP = expr.find(L'(');
-        size_t closeP = expr.find_last_of(L')');
-
-        if (openP != std::wstring::npos && closeP != std::wstring::npos && closeP > openP) {
-            std::wstring funcName = to_upper(wstr_trim(expr.substr(0, openP)));
-            std::wstring inner = expr.substr(openP + 1, closeP - openP - 1);
-
-            // --- EXCEPȚIA TYPE (Inspecție Metadata) ---
-            if (funcName == L"TYPE") {
-                std::wstring colName = wstr_trim(inner);
-                // Scoatem ghilimelele: TYPE("NUME") -> NUME
-                if (colName.size() >= 2 && (colName.front() == L'\"' || colName.front() == L'\''))
-                    colName = colName.substr(1, colName.size() - 2);
-
-                int cIdx = table.getColumnIndex(to_upper(colName));
-                return (cIdx != -1) ? table.columnTypes[cIdx] : L"U";
-            }
-
-            // --- FUNCȚII DIN HANDLERE (Transformare Date) ---
-            auto it = m_funcHandlers.find(funcName);
-            if (it != m_funcHandlers.end()) {
-                // RECURSIVITATE: Evaluăm argumentul (poate fi altă funcție sau coloană)
-                // Exemplu: UPPER(LOWER(nume)) -> resolveExpression va fi apelat pentru LOWER(nume)
-                std::wstring resolvedArg = resolveExpression(inner, row, table);
-
-                std::vector<std::wstring> args = { resolvedArg };
-                return it->second(args);
-            }
-        }
-
-        // 4. LITERALI (String-uri între ghilimele)
-        if (expr.size() >= 2 && (expr.front() == L'\"' || expr.front() == L'\'')) {
-            return expr.substr(1, expr.size() - 2);
-        }
-    }
-
-    // Dacă nimic nu a funcționat, returnăm expresia brută (fallback pentru numere sau constante)
-    return expr;
-}
-*/
-/*
-std::wstring vSqlEngine::resolveExpression(std::wstring expr, const std::vector<std::wstring>& row, const vConTable& table) {
-    expr = wstr_trim(expr);
-    if (expr.empty()) return L"";
-
-    // --- LOGICA NOUĂ: Detectare SUBQUERY din obiectul coloanei ---
-    // Verificăm dacă expresia curentă corespunde unei coloane de tip SUBQUERY deja parsat
-    // Notă: Ideal, ar trebui să pasăm obiectul QueryColumn dacă e disponibil, 
-    // dar putem detecta și după string dacă acesta începe cu "(SELECT"
-    std::wstring upperExpr = to_upper(expr);
-    if (upperExpr.size() > 7 && upperExpr.substr(0, 7) == L"(SELECT") {
-
-        // 1. Căutăm coloana corespunzătoare în table.columns pentru a accesa subSelect-ul gata parsat
-        for (const auto& col : m_queryParser.getQuery().columns) { // currentQuery este query-ul principal
-
-
-            std::wstring targetName = to_upper(col.subSelect->fromTable.name);
-            vConTable* targetTable = nullptr;
-
-            // 1. Căutăm tabelul în vectorul de surse
-            for (auto& sourceTbl : m_sourceTables) {
-                if (to_upper(sourceTbl.tableName) == targetName || to_upper(sourceTbl.tableAlias) == targetName) {
-                    targetTable = &sourceTbl;
-                    break;
-                }
-            }
-
-            if (targetTable) {
-                // 2. Scanăm tabelul țintă (ex: persoane) pentru corelare
-                for (const auto& innerRow : targetTable->records) {
-
-                    // 3. Evaluăm WHERE-ul subquery-ului în context dublu
-                    // 'row' și 'table' sunt cele de la 'rude' (contextul exterior)
-                    // 'innerRow' și '*targetTable' sunt contextul interior (persoane)
-                    if (evaluateCondition(col.subSelect->whereRoot, innerRow, *targetTable, row, table)) {
-
-                        // Dacă am găsit potrivirea, extragem prima coloană din SELECT-ul intern
-                        // ex: SELECT nume FROM persoane... -> returnează valoarea coloanei 'nume'
-                        return resolveExpression(col.subSelect->columns[0].rawExpression, innerRow, *targetTable);
-                    }
-                }
-            }
-            return L"NULL";
-        }
-    }
-    ////////////////////////////
-
-    bool reevaluate = true;
-    int safety_net = 0;
-
-    while (reevaluate && safety_net < 10) {
-        reevaluate = false;
-        safety_net++;
-
-        // 1. CURĂȚARE PARANTEZE ORFANE
-        if (!expr.empty() && expr.front() == L'(') {
-            size_t openP = expr.find(L'(');
-            if (openP == 0 && (expr.find(L')') == std::wstring::npos || expr.find(L' ') != std::wstring::npos)) {
-                expr.erase(0, 1);
-                expr = wstr_trim(expr);
-                reevaluate = true;
-            }
-        }
-        if (!expr.empty() && expr.back() == L')') {
-            if (expr.find(L'(') == std::wstring::npos) {
-                expr.pop_back();
-                expr = wstr_trim(expr);
-                reevaluate = true;
-            }
-        }
-        if (reevaluate) continue;
-
-        // 2. IDENTIFICARE COLOANĂ 
-        int colIdx = table.getColumnIndex(to_upper(expr));
-        if (colIdx != -1) {
-            return (colIdx < (int)row.size()) ? row[colIdx] : L"";
-        }
-
-        // 3. LOGICĂ FUNCȚII
-        size_t openP = expr.find(L'(');
-        size_t closeP = expr.find_last_of(L')');
-
-        if (openP != std::wstring::npos && closeP != std::wstring::npos && closeP > openP) {
-            std::wstring funcName = to_upper(wstr_trim(expr.substr(0, openP)));
-            std::wstring inner = expr.substr(openP + 1, closeP - openP - 1);
-
-            // --- EXCEPȚIA TYPE (Inspecție Metadata) ---
-            if (funcName == L"TYPE") {
-                std::wstring colName = wstr_trim(inner);
-                if (colName.size() >= 2 && (colName.front() == L'\"' || colName.front() == L'\''))
-                    colName = colName.substr(1, colName.size() - 2);
-
-                int cIdx = table.getColumnIndex(to_upper(colName));
-                return (cIdx != -1) ? table.columnTypes[cIdx] : L"U";
-            }
-
-            // --- FUNCȚII DIN HANDLERE (Transformare Date) ---
-            auto it = m_funcHandlers.find(funcName);
-            if (it != m_funcHandlers.end()) {
-
-                // --- MODIFICAREA AICI: Spargem argumentele ---
-                std::vector<std::wstring> rawArgs = splitSqlArguments(inner);
-                std::vector<std::wstring> resolvedArgs;
-
-                for (const auto& arg : rawArgs) {
-                    // Evaluăm recursiv fiecare argument (coloană, altă funcție, literal)
-                    resolvedArgs.push_back(resolveExpression(arg, row, table));
-                }
-
-                // Apelăm handler-ul cu TOATE argumentele rezolvate
-                return it->second(resolvedArgs);
-            }
-        }
-
-        // 4. LITERALI
-        if (expr.size() >= 2 && (expr.front() == L'\"' || expr.front() == L'\'')) {
-            return expr.substr(1, expr.size() - 2);
-        }
-    }
-
-    return expr;
-}
-*/
-/*
-std::wstring vSqlEngine::resolveExpression(std::wstring expr, const std::vector<std::wstring>& row, const vConTable& table) {
-    expr = wstr_trim(expr);
-    if (expr.empty()) return L"";
-
-    // --- 1. LOGICA PENTRU SUBQUERY ---
-    std::wstring upperExpr = to_upper(expr);
-    // Verificăm dacă expresia pare a fi un subquery (începe cu paranteză și SELECT)
-    if (upperExpr.size() > 7 && upperExpr.find(L"(SELECT") != std::wstring::npos) {
-
-        // Căutăm în definiția query-ului coloana care are această expresie raw
-        for (const auto& col : m_queryParser.getQuery().columns) {
-            if (col.type == ColumnType::SUBQUERY && col.rawExpression == expr) {
-
-                // VERIFICARE CRITICĂ: Dacă parserul nu a reușit să creeze obiectul subSelect, ieșim
-                if (!col.subSelect) {
-                    LOG_ERROR(L"Eroare: subSelect este null pentru " + expr);
-                    continue;
-                }
-
-                std::wstring targetName = to_upper(col.subSelect->fromTable.name);
-                vConTable* targetTable = nullptr;
-
-                // Căutăm tabelul țintă în sursele încărcate
-                for (auto& sourceTbl : m_sourceTables) {
-                    if (to_upper(sourceTbl.tableName) == targetName || to_upper(sourceTbl.tableAlias) == targetName) {
-                        targetTable = &sourceTbl;
-                        break;
-                    }
-                }
-
-                if (targetTable) {
-                    // Scanăm rândurile tabelului din subquery (ex: persoane)
-                    for (const auto& innerRow : targetTable->records) {
-                        // Evaluăm condiția WHERE a subquery-ului folosind ambele contexte
-                        // row/table = RUDE (exterior), innerRow/*targetTable = PERSOANE (interior)
-                        if (evaluateCondition(col.subSelect->whereRoot, innerRow, *targetTable, row, table)) {
-
-                            // Dacă am găsit potrivirea, returnăm prima coloană din SELECT-ul intern
-                            // (Recursiv, pentru a permite funcții și în interiorul subquery-ului)
-                            if (!col.subSelect->columns.empty()) {
-                                return resolveExpression(col.subSelect->columns[0].rawExpression, innerRow, *targetTable);
-                            }
-                        }
-                    }
-                }
-                // Dacă nu găsim nicio potrivire în subquery, returnăm NULL conform standardului SQL
-                return L"NULL";
-            }
-        }
-    }
-
-    // --- 2. LOGICA DE EVALUARE STANDARD (Coloane, Funcții, Literali) ---
-    bool reevaluate = true;
-    int safety_net = 0;
-
-    while (reevaluate && safety_net < 10) {
-        reevaluate = false;
-        safety_net++;
-
-        // Curățare paranteze exterioare care nu sunt funcții
-        if (!expr.empty() && expr.front() == L'(') {
-            // Verificăm dacă e o paranteză de grupare, nu de funcție
-            if (expr.back() == L')' && expr.find(L' ') != std::wstring::npos) {
-                expr = wstr_trim(expr.substr(1, expr.size() - 2));
-                reevaluate = true;
-                continue;
-            }
-        }
-
-        // Identificare Coloană în tabelul curent
-        int colIdx = table.getColumnIndex(to_upper(expr));
-        if (colIdx != -1) {
-            return (colIdx < (int)row.size()) ? row[colIdx] : L"";
-        }
-
-        // Logică Funcții (SUM, UPPER, TYPE, etc.)
-        size_t openP = expr.find(L'(');
-        size_t closeP = expr.find_last_of(L')');
-
-        if (openP != std::wstring::npos && closeP != std::wstring::npos && closeP > openP) {
-            std::wstring funcName = to_upper(wstr_trim(expr.substr(0, openP)));
-            std::wstring inner = expr.substr(openP + 1, closeP - openP - 1);
-
-            // Handler special pentru TYPE() - Metadata
-            if (funcName == L"TYPE") {
-                std::wstring colName = wstr_trim(inner);
-                if (colName.size() >= 2 && (colName.front() == L'\"' || colName.front() == L'\''))
-                    colName = colName.substr(1, colName.size() - 2);
-
-                int cIdx = table.getColumnIndex(to_upper(colName));
-                return (cIdx != -1) ? table.columnTypes[cIdx] : L"U";
-            }
-
-            // Handlere funcții înregistrate
-            auto it = m_funcHandlers.find(funcName);
-            if (it != m_funcHandlers.end()) {
-                std::vector<std::wstring> rawArgs = splitSqlArguments(inner);
-                std::vector<std::wstring> resolvedArgs;
-                for (const auto& arg : rawArgs) {
-                    resolvedArgs.push_back(resolveExpression(arg, row, table));
-                }
-                return it->second(resolvedArgs);
-            }
-        }
-
-        // Literali (String-uri între ghilimele)
-        if (expr.size() >= 2 && (expr.front() == L'\"' || expr.front() == L'\'')) {
-            return expr.substr(1, expr.size() - 2);
-        }
-
-
-
-    }
-
-
-   
-
-
-    return expr;
-}
-*/
 
 std::wstring vSqlEngine::resolveExpression(std::wstring expr, const std::vector<std::wstring>& row, const vConTable& table) {
     expr = wstr_trim(expr);
@@ -1997,4 +1155,230 @@ std::wstring vSqlEngine::getValWithContext(std::wstring identifier,
     // 3. Dacă nu e coloană, înseamnă că e un literal sau o funcție
     // Folosim resolveExpression-ul standard (fără contextul de corelare)
     return resolveExpression(identifier, row, table);
+}
+
+
+std::wstring vSqlEngine::formatDouble(double val) {
+    std::wstringstream ss;
+    ss << std::fixed << std::setprecision(4) << val;
+    std::wstring s = ss.str();
+    // Scoatem zero-urile inutile de la coadă
+    s.erase(s.find_last_not_of(L'0') + 1, std::wstring::npos);
+    // Dacă a rămas punctul zecimal singur, îl scoatem și pe el
+    if (!s.empty() && s.back() == L'.') s.pop_back();
+    return s;
+}
+
+
+std::wstring vSqlEngine::evaluateASTNode(std::shared_ptr<ExprASTNode> node, const std::vector<std::wstring>& row, const vConTable& sourceRef) {
+    if (!node) return L"";
+
+    switch (node->type) {
+        // --- 1. CONSTANTE (1, 2, 'TEXT') ---
+    case ExprNodeType::LITERAL: {
+        std::wstring val = node->value;
+        // Curățăm ghilimelele pentru string-uri ('1977' -> 1977)
+        if (val.size() >= 2 && val.front() == L'\'' && val.back() == L'\'') {
+            return val.substr(1, val.size() - 2);
+        }
+        return val;
+    }
+
+    // --- 2. CÂMPURI DIN TABEL (ex: varsta, nume) ---
+    case ExprNodeType::COLUMN_REF: {
+        // 1. Curățăm spațiile parazite
+        std::wstring colUpper = to_upper(wstr_trim(node->value));
+
+        // 2. Încercăm metoda nativă a tabelului (dacă e implementată smart)
+        int colIdx = sourceRef.getColumnIndex(colUpper);
+        if (colIdx != -1) {
+            return (colIdx < (int)row.size()) ? row[colIdx] : L"";
+        }
+
+        // 3. Căutare robustă (Iertătoare cu alias-urile)
+        for (size_t i = 0; i < sourceRef.columns.size(); ++i) {
+            std::wstring srcCol = to_upper(wstr_trim(sourceRef.columns[i]));
+
+            // Match exact ("NUME" == "NUME")
+            if (srcCol == colUpper) {
+                return (i < row.size()) ? row[i] : L"";
+            }
+
+            // Sursa are prefix (ex: tabelul are "PERS.NUME", dar query-ul cere "NUME")
+            size_t srcDot = srcCol.find(L'.');
+            if (srcDot != std::wstring::npos && srcCol.substr(srcDot + 1) == colUpper) {
+                return (i < row.size()) ? row[i] : L"";
+            }
+
+            // Query-ul are prefix (ex: query-ul cere "PERS.NUME", dar tabelul are doar "NUME")
+            size_t reqDot = colUpper.find(L'.');
+            if (reqDot != std::wstring::npos && colUpper.substr(reqDot + 1) == srcCol) {
+                return (i < row.size()) ? row[i] : L"";
+            }
+        }
+
+        return L""; // Fallback final dacă chiar nu există coloana
+    }
+
+                                 // --- 3. MATEMATICĂ ȘI LOGICĂ (+, -, *, /) ---
+    case ExprNodeType::BINARY_OP: {
+        // MAGIC: RECURSIVITATE! Evaluăm stânga și dreapta înainte!
+        std::wstring leftStr = evaluateASTNode(node->children[0], row, sourceRef);
+        std::wstring rightStr = evaluateASTNode(node->children[1], row, sourceRef);
+
+        if (node->value == L"+" || node->value == L"-" || node->value == L"*" || node->value == L"/") {
+            // Convertim string-urile în numere (dacă sunt goale, punem 0)
+            double leftNum = leftStr.empty() ? 0.0 : std::stod(leftStr);
+            double rightNum = rightStr.empty() ? 0.0 : std::stod(rightStr);
+            double res = 0.0;
+
+            if (node->value == L"+") res = leftNum + rightNum;
+            else if (node->value == L"-") res = leftNum - rightNum;
+            else if (node->value == L"*") res = leftNum * rightNum;
+            else if (node->value == L"/") res = (rightNum != 0.0) ? (leftNum / rightNum) : 0.0;
+
+            return formatDouble(res);
+        }
+        return L"";
+    }
+
+                                // --- 4. FUNCȚII (ex: UPPER) ---
+    case ExprNodeType::FUNCTION_CALL: {
+        std::wstring funcName = node->value;
+
+        if (funcName == L"UPPER" && !node->children.empty()) {
+            std::wstring argVal = evaluateASTNode(node->children[0], row, sourceRef);
+            return to_upper(argVal);
+        }
+        // AICI VOM ADAUGA "TYPE" MAI TÂRZIU
+        return L"";
+    }
+
+                                    // --- 5. SUBQUERIES ---
+    // --- 5. SUBQUERY MIRACOL: Executăm un sub-select la runtime! ---
+    case ExprNodeType::SUBQUERY: {
+        if (!node->subQuery) {
+            LOG_ERROR(L"Eroare: node->subQuery este null!");
+            return L"0";
+        }
+
+        // --- 1. MEMOIZATION: Verificăm dacă l-am calculat deja ---
+        auto it = m_astSubqueryCache.find(node.get());
+        if (it != m_astSubqueryCache.end()) {
+            // L-am găsit! Returnăm instant valoarea, zero procesare!
+            return it->second;
+        }
+
+        // --- 2. EXECUȚIA (ajungem aici O SINGURĂ DATĂ per subquery) ---
+        vSqlEngine subEngine(this->m_sourceTables, node->subQuery);
+        vConResult subRes = subEngine.executeSubquery();
+
+        std::wstring finalVal = L"0";
+        if (subRes.success && !subRes.table.records.empty()) {
+            if (!subRes.table.records[0].empty()) {
+                finalVal = subRes.table.records[0][0];
+                LOG_INFO(L"SUBQUERY CALCULAT NOU: " + finalVal);
+            }
+        }
+        else {
+            LOG_ERROR(L"Eroare executie subquery: " + subRes.message);
+        }
+
+        // --- 3. SALVĂM ÎN CACHE PENTRU URMĂTOARELE RÂNDURI ---
+        m_astSubqueryCache[node.get()] = finalVal;
+
+        return finalVal;
+    }
+    }
+    return L"";
+}
+
+
+vConResult vSqlEngine::executeSubquery() {
+    vConResult result;
+    auto start = std::chrono::high_resolution_clock::now();
+
+    try {
+        if (!m_subQueryObj) {
+            throw std::runtime_error("No subquery object provided");
+        }
+
+        const Query& q = *m_subQueryObj;
+        bool isVirtualTable = q.fromTable.name.empty();
+
+        vConTable workTable;
+
+        if (isVirtualTable) {
+            workTable.tableName = L"DUAL_SUB";
+            workTable.records.push_back({}); // Rând gol pentru context scalar
+        }
+        else {
+            if (m_sourceTables.empty()) throw std::runtime_error("No source tables available for subquery");
+
+            // Construcția universului / join-uri pentru subquery
+            vConTable* targetTable = findTableInUniverse(q.fromTable.getEffectiveName());
+            if (!targetTable) {
+                throw std::runtime_error("Tabelul pentru subquery nu a fost gasit: " + wstr_to_str(q.fromTable.getEffectiveName()));
+            }
+            workTable = *targetTable; // <--- CORECT: Acum targetează 'persoane', nu 'departamente'
+
+            for (size_t i = 0; i < q.joins.size(); ++i) {
+                const JoinClause& join = q.joins[i];
+                vConTable* rightTable = findTableInUniverse(join.table.getEffectiveName());
+                if (!rightTable) {
+                    throw std::runtime_error("Subquery Table not found in universe: " + wstr_to_str(join.table.getEffectiveName()));
+                }
+                workTable = performJoin(workTable, *rightTable, join);
+            }
+        }
+
+        // --- Expansiune și Filtrare ---
+        std::vector<QueryColumn> projectedColumns = expandWildcards(q.columns, workTable);
+
+        std::vector<const std::vector<std::wstring>*> filteredRows;
+        filteredRows.reserve(workTable.records.size());
+
+        for (const auto& row : workTable.records) {
+            if (!q.whereRoot || evaluateCondition(q.whereRoot, row, workTable)) {
+                filteredRows.push_back(&row);
+            }
+        }
+
+        // --- Pregătire tabel final ---
+        vConTable finalTable;
+        finalTable.tableName = workTable.tableName;
+
+        for (const auto& col : projectedColumns) {
+            finalTable.columns.push_back(col.alias.empty() ? col.rawExpression : col.alias);
+            if (!isVirtualTable) {
+                int srcIdx = workTable.getColumnIndex(to_upper(col.rawExpression));
+                finalTable.columnTypes.push_back((srcIdx != -1) ? workTable.columnTypes[srcIdx] : L"C");
+            }
+            else {
+                finalTable.columnTypes.push_back(L"C");
+            }
+        }
+
+        for (const auto* rowPtr : filteredRows) {
+            finalTable.records.push_back(*rowPtr);
+        }
+
+        // Evaluarea expresiilor/agregărilor din subquery
+        evaluateExpressions(q,finalTable, workTable, projectedColumns);
+
+        // Limit / Offset
+        applyLimitOffset(finalTable.records, q.limit, q.offset);
+
+        result.table = std::move(finalTable);
+        result.rowsAffected = result.table.records.size();
+        result.success = true;
+    }
+    catch (const std::exception& e) {
+        result.success = false;
+        result.message = L"Subquery Execution Error: " + str_to_wstr(e.what());
+    }
+
+    auto end = std::chrono::high_resolution_clock::now();
+    result.executionTimeMs = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
+    return result;
 }

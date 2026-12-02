@@ -1,5 +1,7 @@
 ﻿#include "vPdfViewer.hpp"
 
+
+
 vPdfViewer::vPdfViewer(HINSTANCE hInstance, EventDispatcher& dispatcher)
     : m_dispatcher(dispatcher) {
     m_pWindow = std::make_unique<vPdfViewerWindow>(hInstance, "pdf_viewer_app", dispatcher);
@@ -49,7 +51,7 @@ void vPdfViewer::buildMenu() {
     m_mainMenu->addSubMenu(L"&Vizualizare", m_viewMenu.get());
     m_mainMenu->addSubMenu(L"&Navigare", m_navMenu.get());
 }
-
+/*
 void vPdfViewer::registerEvents() {
     // Înregistrăm acțiunile direct pe ID-ul Fiecărui item de meniu la mesajul WM_COMMAND:
 
@@ -100,6 +102,52 @@ void vPdfViewer::registerEvents() {
         }
         });
 }
+*/
+
+void vPdfViewer::registerEvents() {
+    // --- Meniu Fișier ---
+    m_dispatcher.registerHandler("btn_pdf_exit", WM_COMMAND, [this]() {
+        if (m_windowPtr) m_windowPtr->close();
+        });
+
+    m_dispatcher.registerHandler("btn_pdf_open", WM_COMMAND, [this]() {
+        // Logica pentru deschidere fișier nou
+        });
+
+    m_dispatcher.registerHandler("btn_pdf_save_as", WM_COMMAND, [this]() {
+        if (m_windowPtr) {
+            m_windowPtr->savePdfAs();
+        }
+        });
+
+    // --- Meniu Vizualizare (Zoom) ---
+    m_dispatcher.registerHandler("btn_pdf_zoom_in", WM_COMMAND, [this]() {
+        if (m_windowPtr) m_windowPtr->zoomIn();
+        });
+
+    m_dispatcher.registerHandler("btn_pdf_zoom_out", WM_COMMAND, [this]() {
+        if (m_windowPtr) m_windowPtr->zoomOut();
+        });
+
+    m_dispatcher.registerHandler("btn_pdf_zoom_reset", WM_COMMAND, [this]() {
+        if (m_windowPtr) m_windowPtr->resetZoom();
+        });
+
+    // --- Meniu Navigare ---
+    m_dispatcher.registerHandler("btn_pdf_next", WM_COMMAND, [this]() {
+        if (m_windowPtr) m_windowPtr->nextPage();
+        });
+
+    m_dispatcher.registerHandler("btn_pdf_prev", WM_COMMAND, [this]() {
+        if (m_windowPtr) m_windowPtr->prevPage();
+        });
+
+    m_dispatcher.registerHandler("btn_pdf_print", WM_COMMAND, [this]() {
+        if (m_windowPtr) {
+            m_windowPtr->printCurrentDocument();
+        }
+        });
+}
 
 bool vPdfViewer::create(HWND parent, const std::wstring& title) {
     // 1. Creăm mai întâi fereastra nativă Win32
@@ -112,6 +160,7 @@ bool vPdfViewer::create(HWND parent, const std::wstring& title) {
     );
 
     if (ok) {
+        m_windowPtr = m_pWindow.get();
         // 2. Construim meniurile (buildMenu folosește m_pWindow->getHandle())
         buildMenu();
 
@@ -131,4 +180,8 @@ bool vPdfViewer::loadFromMemory(const std::vector<uint8_t>& buffer) {
 
 bool vPdfViewer::loadFromFile(const std::wstring& filePath) {
     return m_pWindow->loadPdfFromFile(filePath);
+}
+
+std::unique_ptr<vPdfViewerWindow>vPdfViewer::extractWindow() {
+    return std::move(m_pWindow);
 }

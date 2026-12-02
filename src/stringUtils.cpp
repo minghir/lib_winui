@@ -620,7 +620,7 @@ std::wstring stripQuotes(const std::wstring& input) {
     return input;
 }
 */
-
+/*
 std::wstring stripQuotes(const std::wstring& str) {
     if (str.size() >= 2 &&
         ((str.front() == L'\'' && str.back() == L'\'') ||
@@ -628,6 +628,24 @@ std::wstring stripQuotes(const std::wstring& str) {
         return str.substr(1, str.size() - 2);
     }
     return str;
+}
+*/
+std::wstring stripQuotes(const std::wstring& s) { // <-- 1. Am adăugat & pentru a se potrivi cu headerul
+    std::wstring result = wstr_trim(s);           // <-- 2. Facem o copie locală pentru a o putea modifica
+
+    if (result.size() >= 2) {
+        wchar_t first = result.front();
+        wchar_t last = result.back();
+
+        // Curățăm ', ", ` și chiar paranteze drepte [] (stil SQL Server)
+        if ((first == L'\'' && last == L'\'') ||
+            (first == L'\"' && last == L'\"') ||
+            (first == L'`' && last == L'`') ||
+            (first == L'[' && last == L']')) {
+            return result.substr(1, result.size() - 2);
+        }
+    }
+    return result;
 }
 
 

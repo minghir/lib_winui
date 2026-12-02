@@ -7,8 +7,25 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <cmath>
+#include <algorithm>
+#include <stdexcept>
 
-using vValue = std::variant<std::monostate, std::wstring, int, double, long long, bool>;
+// Wrapper ușor pentru JSON (păstrează JSON-ul validat/serializat UTF-16 sau UTF-8, distinct în std::variant)
+struct vJson {
+    std::wstring raw;
+    bool operator==(const vJson& other) const { return raw == other.raw; }
+};
+
+using vValue = std::variant<std::monostate, 
+                            std::wstring, 
+                            int, 
+                            double, 
+                            long long, 
+                            bool, 
+                            std::vector<float>, // <-- Vector (ex. 768 float-uri pentru nomic-embed-text) 
+                            vJson               // <-- Json distinct de Text
+                            >;
 
 // Tipuri de date suportate de motorul tău SQL
 enum class vDataType {
@@ -16,8 +33,27 @@ enum class vDataType {
     Integer,
     Double,
     Date,
-    Boolean
+    Boolean,
+    Vector,             
+    Json                
 };
+
+struct VectorSearchHit {
+    size_t rowIndex;
+    double similarity;
+};
+
+inline double cosineSimilarity(const std::vector<float>& a, const std::vector<float>& b) {
+    if (a.size() != b.size() || a.empty()) return 0.0;
+    double dot = 0.0, normA = 0.0, normB = 0.0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        dot += static_cast<double>(a[i]) * b[i];
+        normA += static_cast<double>(a[i]) * a[i];
+        normB += static_cast<double>(b[i]) * b[i];
+    }
+    double denom = std::sqrt(normA) * std::sqrt(normB);
+    return denom > 0.0 ? (dot / denom) : 0.0;
+}
 
 // Definiția unei coloane (Nume + Tip)
 struct vColumn {
@@ -29,6 +65,8 @@ struct vColumn {
     std::wstring description;
 
 };
+
+
 
 class vTable {
 private:
@@ -48,12 +86,6 @@ public:
     const std::wstring& getName() const { return m_name; }
 
     // Configurarea structurii tabelului
-    /*
-    void addColumn(const std::wstring& name, vDataType type) {
-        m_columnIndex[name] = m_columns.size();
-        m_columns.push_back({ name, type });
-    }
-    */
     // Opțiunea A: Adăugare prin parametri (simplu de apelat)
     void addColumn(const std::wstring& name, vDataType type, int length = 0, int precision = 0) {
         m_columnIndex[name] = m_columns.size();
@@ -74,6 +106,20 @@ public:
     }
     */
     void addRow(const std::vector<vValue>& rowData) {
+        if (rowData.size() != m_columns.size()) {
+            throw std::invalid_argument("Row column count mismatch!");
+        }
+
+        for (size_t i = 0; i < m_columns.size(); ++i) {
+            if (m_columns[i].type == vDataType::Vector && m_columns[i].nativeLength > 0) {
+                if (const auto* vec = std::get_if<std::vector<float>>(&rowData[i])) {
+                    if (static_cast<int>(vec->size()) != m_columns[i].nativeLength) {
+                        throw std::invalid_argument("Vector dimension mismatch!");
+                    }
+                }
+            }
+        }
+
         m_rows.push_back(rowData);
     }
 
@@ -91,6 +137,54 @@ public:
     }
 
     size_t getRowCount() const { return m_rows.size(); }
+
+    std::vector<VectorSearchHit> searchSimilar(
+        const std::wstring& vectorColName,
+        const std::vector<float>& queryVec,
+        size_t topK,
+        double minSimilarity = 0.0,
+        int filterColIdx = -1,
+        const vValue& filterVal = std::monostate{}
+    ) const {
+        int vecColIdx = getColumnIndex(vectorColName);
+        if (vecColIdx < 0) return {};
+
+        std::vector<VectorSearchHit> hits;
+        hits.reserve(m_rows.size());
+
+        for (size_t r = 0; r < m_rows.size(); ++r) {
+            const auto& row = m_rows[r];
+            if (filterColIdx >= 0 && row[filterColIdx] != filterVal) {
+                continue; // ex. filtrare după project_id == $2
+            }
+            if (const auto* vec = std::get_if<std::vector<float>>(&row[vecColIdx])) {
+                double sim = cosineSimilarity(*vec, queryVec);
+                if (sim >= minSimilarity) {
+                    hits.push_back({ r, sim });
+                }
+            }
+        }
+
+        size_t k = std::min<size_t>(topK, hits.size());
+        std::partial_sort(hits.begin(), hits.begin() + k, hits.end(),
+            [](const VectorSearchHit& a, const VectorSearchHit& b) {
+                return a.similarity > b.similarity;
+            });
+        hits.resize(k);
+        return hits;
+    }
+
+    size_t deleteRowsWhere(int colIdx, const vValue& matchVal) {
+        if (colIdx < 0 || colIdx >= static_cast<int>(m_columns.size())) return 0;
+        size_t before = m_rows.size();
+        m_rows.erase(
+            std::remove_if(m_rows.begin(), m_rows.end(), [&](const std::vector<vValue>& row) {
+                return row[colIdx] == matchVal;
+                }),
+            m_rows.end()
+                    );
+        return before - m_rows.size();
+    }
 };
 
 #endif
