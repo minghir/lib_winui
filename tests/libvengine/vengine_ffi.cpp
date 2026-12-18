@@ -29,6 +29,7 @@ static std::string wide_to_utf8(const std::wstring& wstr) {
 }
 #endif
 
+
 static char* dup_cstr(const std::string& s) {
     char* buf = static_cast<char*>(std::malloc(s.size() + 1));
     if (buf) {
@@ -61,6 +62,40 @@ static std::string escape_json(const std::string& s) {
     return out;
 }
 
+static std::string make_sql_error_json(const std::string& msg) {
+    return "{\"ok\":false,\"columns\":[],\"rows\":[],\"message\":\"" + escape_json(msg) + "\"}";
+}
+
+static std::string vvalue_to_utf8(const vValue& val) {
+    if (std::holds_alternative<std::monostate>(val)) {
+        return "NULL";
+    }
+    if (const auto* i = std::get_if<long long>(&val)) {
+        return std::to_string(*i);
+    }
+    if (const auto* i32 = std::get_if<int>(&val)) {
+        return std::to_string(*i32);
+    }
+    if (const auto* d = std::get_if<double>(&val)) {
+        return std::to_string(*d);
+    }
+    if (const auto* b = std::get_if<bool>(&val)) {
+        return *b ? "true" : "false";
+    }
+    if (const auto* s = std::get_if<std::wstring>(&val)) {
+        return wide_to_utf8(*s);
+    }
+    if (const auto* j = std::get_if<vJson>(&val)) {
+        // Dacă structura vJson are alt membru decât .raw (ex. .value / .str), ajustează aici
+        return wide_to_utf8(j->raw);
+    }
+    if (const auto* vec = std::get_if<std::vector<float>>(&val)) {
+        return "<vec:" + std::to_string(vec->size()) + ">";
+    }
+    return "";
+}
+
+
 struct vEngineHandle {
     vEngine engine;
     std::mutex mtx;
@@ -75,51 +110,7 @@ extern "C" {
     void vengine_destroy(vEngineHandle* handle) {
         delete handle;
     }
-    /*
-    int32_t vengine_init_cortex(vEngineHandle* handle) {
-        if (!handle) return 0;
-        std::lock_guard<std::mutex> lock(handle->mtx);
-
-        auto* db = handle->engine.getDB();
-        db->addSchema(L"brain");
-
-        if (!db->resolveTable(L"brain.projects")) {
-            auto projects = std::make_unique<vTable>(L"projects");
-            projects->addColumn(L"id", vDataType::Integer);
-            projects->addColumn(L"name", vDataType::Text);
-            projects->addColumn(L"project_type", vDataType::Text);
-            projects->addColumn(L"root_path", vDataType::Text);
-            db->addTableToSchema(L"brain", std::move(projects));
-        }
-
-        if (!db->resolveTable(L"brain.source_files")) {
-            auto files = std::make_unique<vTable>(L"source_files");
-            files->addColumn(L"project_id", vDataType::Integer);
-            files->addColumn(L"path", vDataType::Text);
-            db->addTableToSchema(L"brain", std::move(files));
-        }
-
-        if (!db->resolveTable(L"brain.memories")) {
-            auto memories = std::make_unique<vTable>(L"memories");
-            memories->addColumn(L"project_id", vDataType::Integer);
-            memories->addColumn(L"content", vDataType::Text);
-            memories->addColumn(L"content_type", vDataType::Text);
-            memories->addColumn(L"embedding_768", vDataType::Vector, 768);
-            memories->addColumn(L"meta", vDataType::Json);
-            db->addTableToSchema(L"brain", std::move(memories));
-        }
-
-        if (!db->resolveTable(L"brain.chat_history")) {
-            auto history = std::make_unique<vTable>(L"chat_history");
-            history->addColumn(L"project_id", vDataType::Integer);
-            history->addColumn(L"role", vDataType::Text);
-            history->addColumn(L"content", vDataType::Text);
-            db->addTableToSchema(L"brain", std::move(history));
-        }
-
-        return 1;
-    }
-    */
+    
     int32_t vengine_save_state(vEngineHandle* handle, const char* path_utf8) {
         if (!handle || !path_utf8) return 0;
         std::lock_guard<std::mutex> lock(handle->mtx);
@@ -131,32 +122,7 @@ extern "C" {
         std::lock_guard<std::mutex> lock(handle->mtx);
         return handle->engine.loadState(utf8_to_wide(path_utf8)) ? 1 : 0;
     }
-    /*
-    int64_t vengine_add_project(vEngineHandle* handle, const char* name, const char* project_type, const char* root_path) {
-        if (!handle || !name || !project_type) return -1;
-        std::lock_guard<std::mutex> lock(handle->mtx);
-
-        vTable* tbl = handle->engine.getDB()->resolveTable(L"brain.projects");
-        if (!tbl) return -1;
-
-        long long max_id = 0;
-        for (const auto& row : tbl->getData()) {
-            if (const auto* id = std::get_if<long long>(&row[0])) {
-                if (*id > max_id) max_id = *id;
-            }
-        }
-        long long new_id = max_id + 1;
-
-        vValue root_val = (root_path && *root_path) ? vValue(utf8_to_wide(root_path)) : vValue(std::monostate{});
-        tbl->addRow({
-            new_id,
-            utf8_to_wide(name),
-            utf8_to_wide(project_type),
-            root_val
-            });
-        return new_id;
-    }
-    */
+    
     int32_t vengine_delete_project(vEngineHandle* handle, int64_t project_id) {
         if (!handle) return 0;
         std::lock_guard<std::mutex> lock(handle->mtx);
@@ -176,35 +142,7 @@ extern "C" {
         }
         return 0;
     }
-    /*
-    char* vengine_list_projects(vEngineHandle* handle) {
-        if (!handle) return dup_cstr("[]");
-        std::lock_guard<std::mutex> lock(handle->mtx);
-
-        vTable* tbl = handle->engine.getDB()->resolveTable(L"brain.projects");
-        if (!tbl) return dup_cstr("[]");
-
-        std::string json = "[";
-        const auto& rows = tbl->getData();
-        for (size_t i = 0; i < rows.size(); ++i) {
-            if (i > 0) json += ",";
-            long long id = std::get<long long>(rows[i][0]);
-            std::string name = wide_to_utf8(std::get<std::wstring>(rows[i][1]));
-            std::string ptype = wide_to_utf8(std::get<std::wstring>(rows[i][2]));
-            std::string root = "";
-            if (const auto* r = std::get_if<std::wstring>(&rows[i][3])) {
-                root = wide_to_utf8(*r);
-            }
-
-            json += "{\"id\":" + std::to_string(id)
-                + ",\"name\":\"" + escape_json(name) + "\""
-                + ",\"project_type\":\"" + escape_json(ptype) + "\""
-                + ",\"root_path\":\"" + escape_json(root) + "\"}";
-        }
-        json += "]";
-        return dup_cstr(json);
-    }
-    */
+    
     int32_t vengine_clear_project_index(vEngineHandle* handle, int64_t project_id) {
         if (!handle) return 0;
         std::lock_guard<std::mutex> lock(handle->mtx);
@@ -229,106 +167,7 @@ extern "C" {
         tbl->addRow({ static_cast<long long>(project_id), utf8_to_wide(path_utf8) });
         return 1;
     }
-    /*
-    char* vengine_list_source_files(vEngineHandle* handle, int64_t project_id) {
-        if (!handle) return dup_cstr("[]");
-        std::lock_guard<std::mutex> lock(handle->mtx);
-
-        vTable* tbl = handle->engine.getDB()->resolveTable(L"brain.source_files");
-        if (!tbl) return dup_cstr("[]");
-
-        std::string json = "[";
-        bool first = true;
-        for (const auto& row : tbl->getData()) {
-            if (const auto* pid = std::get_if<long long>(&row[0])) {
-                if (*pid == project_id) {
-                    if (!first) json += ",";
-                    first = false;
-                    json += "\"" + escape_json(wide_to_utf8(std::get<std::wstring>(row[1]))) + "\"";
-                }
-            }
-        }
-        json += "]";
-        return dup_cstr(json);
-    }
-    */
-
-    /*
-    int32_t vengine_insert_memory(
-        vEngineHandle* handle,
-        int64_t project_id,
-        const char* content_utf8,
-        const char* content_type_utf8,
-        const float* embedding_ptr,
-        size_t embedding_len,
-        const char* meta_json_utf8
-    ) {
-        if (!handle || !content_utf8 || !content_type_utf8) return 0;
-        std::lock_guard<std::mutex> lock(handle->mtx);
-
-        vTable* tbl = handle->engine.getDB()->resolveTable(L"brain.memories");
-        if (!tbl) return 0;
-
-        vValue vec_val = std::monostate{};
-        if (embedding_ptr && embedding_len > 0) {
-            vec_val = std::vector<float>(embedding_ptr, embedding_ptr + embedding_len);
-        }
-
-        vValue json_val = std::monostate{};
-        if (meta_json_utf8 && *meta_json_utf8) {
-            json_val = vJson{ utf8_to_wide(meta_json_utf8) };
-        }
-
-        try {
-            tbl->addRow({
-                static_cast<long long>(project_id),
-                utf8_to_wide(content_utf8),
-                utf8_to_wide(content_type_utf8),
-                std::move(vec_val),
-                std::move(json_val)
-                });
-            return 1;
-        }
-        catch (...) {
-            return 0;
-        }
-    }
-    */
-    /*
-    char* vengine_search_memories(
-        vEngineHandle* handle,
-        int64_t project_id,
-        const float* query_vec_ptr,
-        size_t query_vec_len,
-        size_t top_k,
-        double min_similarity
-    ) {
-        if (!handle || !query_vec_ptr || query_vec_len == 0) return dup_cstr("[]");
-        std::lock_guard<std::mutex> lock(handle->mtx);
-
-        vTable* tbl = handle->engine.getDB()->resolveTable(L"brain.memories");
-        if (!tbl) return dup_cstr("[]");
-
-        std::vector<float> q_vec(query_vec_ptr, query_vec_ptr + query_vec_len);
-        int proj_idx = tbl->getColumnIndex(L"project_id");
-        auto hits = tbl->searchSimilar(L"embedding_768", q_vec, top_k, min_similarity, proj_idx, static_cast<long long>(project_id));
-
-        const auto& rows = tbl->getData();
-        std::string json = "[";
-        for (size_t i = 0; i < hits.size(); ++i) {
-            if (i > 0) json += ",";
-            const auto& row = rows[hits[i].rowIndex];
-            std::string content = wide_to_utf8(std::get<std::wstring>(row[1]));
-            std::string ctype = wide_to_utf8(std::get<std::wstring>(row[2]));
-
-            json += "{\"content\":\"" + escape_json(content) + "\","
-                + "\"content_type\":\"" + escape_json(ctype) + "\","
-                + "\"similarity\":" + std::to_string(hits[i].similarity) + "}";
-        }
-        json += "]";
-        return dup_cstr(json);
-    }
-    */
+    
 
 
     int32_t vengine_append_chat(vEngineHandle* handle, int64_t project_id, const char* role, const char* content, size_t max_keep) {
@@ -704,6 +543,56 @@ extern "C" {
         return dup_cstr(json);
     }
 
+    char* vengine_exec_sql(vEngineHandle* handle, const char* sql_utf8) {
+        if (!handle || !sql_utf8) {
+            return dup_cstr(make_sql_error_json("Handle sau SQL invalid"));
+        }
+
+        std::lock_guard<std::mutex> lock(handle->mtx);
+        std::wstring wsql = utf8_to_wide(sql_utf8);
+
+        try {
+            QueryResult res = handle->engine.executeQuery(wsql);
+            if (!res.success) {
+                std::string err = res.errorMessage.empty()
+                    ? "Eroare la execuția interogării SQL"
+                    : wide_to_utf8(res.errorMessage);
+                return dup_cstr(make_sql_error_json(err));
+            }
+
+            std::string json = "{\"ok\":true,\"columns\":[";
+            const size_t col_count = !res.aliases.empty() ? res.aliases.size() : res.columns.size();
+            for (size_t c = 0; c < col_count; ++c) {
+                if (c > 0) json += ",";
+                std::wstring col_name = !res.aliases.empty() ? res.aliases[c] : res.columns[c].name;
+                json += "\"" + escape_json(wide_to_utf8(col_name)) + "\"";
+            }
+            json += "],\"rows\":[";
+
+            for (size_t r = 0; r < res.data.size(); ++r) {
+                if (r > 0) json += ",";
+                json += "[";
+                for (size_t c = 0; c < res.data[r].size(); ++c) {
+                    if (c > 0) json += ",";
+                    json += "\"" + escape_json(vvalue_to_utf8(res.data[r][c])) + "\"";
+                }
+                json += "]";
+            }
+
+            json += "],\"message\":\"Rows: " + std::to_string(res.rowCount)
+                + " (" + std::to_string(res.executionTimeMs) + " ms)\"}";
+            return dup_cstr(json);
+        }
+        catch (const std::exception& ex) {
+            return dup_cstr(make_sql_error_json(ex.what()));
+        }
+        catch (...) {
+            return dup_cstr(make_sql_error_json("Eroare necunoscută la execuția SQL"));
+        }
+    }
+
+
 
 
 } // extern "C"
+

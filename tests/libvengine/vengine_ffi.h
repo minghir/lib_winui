@@ -60,6 +60,7 @@ extern "C" {
     VENGINE_API int32_t        vengine_clear_chat_history(vEngineHandle* handle, int64_t project_id);
 
     VENGINE_API void           vengine_free_string(char* str);
+    VENGINE_API char* vengine_exec_sql(vEngineHandle* handle, const char* sql_utf8);
 
 #ifdef __cplusplus
 }

@@ -19,6 +19,9 @@
     <ClCompile Include="..\..\src\stringUtils.cpp">
       <Filter>vEngine</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\src\sql\SqlQueryParser.cpp">
+      <Filter>vEngine</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\..\src\vdb_engine\IQueryProvider.hpp">
@@ -61,6 +64,9 @@
       <Filter>vEngine</Filter>
     </ClInclude>
     <ClInclude Include="..\..\src\stringUtils.hpp">
+      <Filter>vEngine</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\sql\SqlQueryParser.hpp">
       <Filter>vEngine</Filter>
     </ClInclude>
   </ItemGroup>

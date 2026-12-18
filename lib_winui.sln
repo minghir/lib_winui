@@ -1,7 +1,7 @@
 ﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
-# Visual Studio Version 16
-VisualStudioVersion = 16.0.36128.20
+# Visual Studio Version 18
+VisualStudioVersion = 18.13.12412.241 insiders
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "lib_winui", "lib_winui.vcxproj", "{61687E55-B6F2-4FD5-8778-5733FB78583F}"
 EndProject
@@ -27,6 +27,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "qdbf_cli", "tests\qdbf_cli\
 	EndProjectSection
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "wqdbf", "tests\wqdbf\wqdbf.vcxproj", "{008777AB-0C86-481C-99D1-A109274EE153}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "libvengine", "tests\libvengine\libvengine.vcxproj", "{649F0705-D7E1-4641-840D-66777D0A7558}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -92,6 +94,14 @@ Global
 		{008777AB-0C86-481C-99D1-A109274EE153}.Release|x64.Build.0 = Release|x64
 		{008777AB-0C86-481C-99D1-A109274EE153}.Release|x86.ActiveCfg = Release|Win32
 		{008777AB-0C86-481C-99D1-A109274EE153}.Release|x86.Build.0 = Release|Win32
+		{649F0705-D7E1-4641-840D-66777D0A7558}.Debug|x64.ActiveCfg = Debug|x64
+		{649F0705-D7E1-4641-840D-66777D0A7558}.Debug|x64.Build.0 = Debug|x64
+		{649F0705-D7E1-4641-840D-66777D0A7558}.Debug|x86.ActiveCfg = Debug|Win32
+		{649F0705-D7E1-4641-840D-66777D0A7558}.Debug|x86.Build.0 = Debug|Win32
+		{649F0705-D7E1-4641-840D-66777D0A7558}.Release|x64.ActiveCfg = Release|x64
+		{649F0705-D7E1-4641-840D-66777D0A7558}.Release|x64.Build.0 = Release|x64
+		{649F0705-D7E1-4641-840D-66777D0A7558}.Release|x86.ActiveCfg = Release|Win32
+		{649F0705-D7E1-4641-840D-66777D0A7558}.Release|x86.Build.0 = Release|Win32
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -103,6 +113,7 @@ Global
 		{726FD493-9A35-4A17-915C-8EBF51E7135E} = {51107953-8576-4803-972F-A0D9E3EF4DC4}
 		{BE7934C6-CCD2-475D-B5F3-6E3CE89A4938} = {51107953-8576-4803-972F-A0D9E3EF4DC4}
 		{008777AB-0C86-481C-99D1-A109274EE153} = {51107953-8576-4803-972F-A0D9E3EF4DC4}
+		{649F0705-D7E1-4641-840D-66777D0A7558} = {51107953-8576-4803-972F-A0D9E3EF4DC4}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {10D076E9-A581-4EB4-B085-3EAE669A9D47}

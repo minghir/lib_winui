@@ -145,11 +145,13 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="..\..\src\sql\SqlQueryParser.cpp" />
     <ClCompile Include="..\..\src\stringUtils.cpp" />
     <ClCompile Include="..\..\src\ui\ConsoleManager.cpp" />
     <ClCompile Include="vengine_ffi.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\..\src\sql\SqlQueryParser.hpp" />
     <ClInclude Include="..\..\src\stringUtils.hpp" />
     <ClInclude Include="..\..\src\ui\ConsoleManager.hpp" />
     <ClInclude Include="..\..\src\vdb_engine\IQueryProvider.hpp" />

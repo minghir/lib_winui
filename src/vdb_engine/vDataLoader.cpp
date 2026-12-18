@@ -1,4 +1,5 @@
 ﻿#include "vDataLoader.hpp"
+#include "../dbfConnection.hpp"
 #include "../ui/ConsoleManager.hpp"
 
 bool vDataLoader::loadIntoTable(dbConnection* conn, const std::wstring& tableName, const std::wstring& schemaName) {
