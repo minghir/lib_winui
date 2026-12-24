@@ -11,6 +11,9 @@
 #include "../ui/ConsoleManager.hpp"
 
 #include <filesystem>
+#include <cwchar>
+#include <cwctype>
+#include <functional>
 
 namespace fs = std::filesystem;
 
@@ -135,7 +138,6 @@ public:
         QueryResult result;
         auto startTime = std::chrono::high_resolution_clock::now();
 
-        // 1. Parsare (constructorul default inițializează corect referința internă query)
         SqlQueryParser parser;
         if (!parser.parse(sql)) {
             result.errorMessage = parser.getLastError().hasError
@@ -144,58 +146,242 @@ public:
             return result;
         }
 
-        // 2. Identificare Tabel
+        const Query query = parser.getQuery();
         vTable* table = m_db->resolveTable(parser.getTableName());
         if (!table) {
             result.errorMessage = L"Table not found: " + parser.getTableName();
             return result;
         }
 
-        // 3. Selecție coloane
+        auto trim = [](std::wstring value) {
+            const size_t first = value.find_first_not_of(L" \t\r\n");
+            if (first == std::wstring::npos) return std::wstring();
+            const size_t last = value.find_last_not_of(L" \t\r\n");
+            return value.substr(first, last - first + 1);
+        };
+        auto uppercase = [](std::wstring value) {
+            std::transform(value.begin(), value.end(), value.begin(), [](wchar_t ch) {
+                return static_cast<wchar_t>(std::towupper(ch));
+            });
+            return value;
+        };
+        auto findColumnIndex = [&](std::wstring name) {
+            name = trim(name);
+            if (name.size() >= 2 && name.front() == L'"' && name.back() == L'"') {
+                name = name.substr(1, name.size() - 2);
+            }
+
+            int index = table->getColumnIndex(name);
+            if (index >= 0) return index;
+
+            const size_t dot = name.find_last_of(L'.');
+            if (dot != std::wstring::npos) name = name.substr(dot + 1);
+            const std::wstring sought = uppercase(name);
+            const auto& columns = table->getColumns();
+            for (size_t i = 0; i < columns.size(); ++i) {
+                if (uppercase(columns[i].name) == sought) return static_cast<int>(i);
+            }
+            return -1;
+        };
+        auto parseLiteral = [&](std::wstring expression) -> vValue {
+            expression = trim(expression);
+            if (expression.size() >= 2 &&
+                ((expression.front() == L'\'' && expression.back() == L'\'') ||
+                 (expression.front() == L'"' && expression.back() == L'"'))) {
+                const wchar_t quote = expression.front();
+                std::wstring value;
+                for (size_t i = 1; i + 1 < expression.size(); ++i) {
+                    value.push_back(expression[i]);
+                    if (expression[i] == quote && i + 1 < expression.size() - 1 && expression[i + 1] == quote) {
+                        ++i;
+                    }
+                }
+                return value;
+            }
+
+            const std::wstring upperValue = uppercase(expression);
+            if (upperValue == L"NULL") return std::monostate{};
+            if (upperValue == L"TRUE") return true;
+            if (upperValue == L"FALSE") return false;
+
+            wchar_t* end = nullptr;
+            const long long integer = std::wcstoll(expression.c_str(), &end, 10);
+            if (end != expression.c_str() && *end == L'\0') return integer;
+
+            end = nullptr;
+            const double number = std::wcstod(expression.c_str(), &end);
+            if (end != expression.c_str() && *end == L'\0') return number;
+            return expression;
+        };
+        auto resolveOperand = [&](const QueryColumn& operand, const std::vector<vValue>& row) -> vValue {
+            const std::wstring expression = trim(operand.rawExpression);
+            const std::wstring upperExpression = uppercase(expression);
+            const bool quoted = expression.size() >= 2 &&
+                ((expression.front() == L'\'' && expression.back() == L'\'') ||
+                 (expression.front() == L'"' && expression.back() == L'"'));
+            if (operand.type == ColumnType::LITERAL || quoted || upperExpression == L"NULL" ||
+                upperExpression == L"TRUE" || upperExpression == L"FALSE") {
+                return parseLiteral(expression);
+            }
+
+            const int index = findColumnIndex(expression);
+            if (index < 0) throw std::runtime_error("Unknown WHERE column: " + std::string(expression.begin(), expression.end()));
+            if (static_cast<size_t>(index) >= row.size()) return std::monostate{};
+            return row[index];
+        };
+        auto getNumber = [](const vValue& value, long double& number) {
+            if (const auto* integer = std::get_if<int>(&value)) number = *integer;
+            else if (const auto* integer = std::get_if<long long>(&value)) number = *integer;
+            else if (const auto* real = std::get_if<double>(&value)) number = *real;
+            else return false;
+            return true;
+        };
+        auto getText = [](const vValue& value) -> const std::wstring* {
+            return std::get_if<std::wstring>(&value);
+        };
+        auto likeMatches = [](const std::wstring& value, const std::wstring& pattern) {
+            std::vector<bool> previous(value.size() + 1, false);
+            previous[0] = true;
+            for (wchar_t token : pattern) {
+                std::vector<bool> current(value.size() + 1, false);
+                if (token == L'%') {
+                    current[0] = previous[0];
+                    for (size_t i = 1; i <= value.size(); ++i) {
+                        current[i] = previous[i] || current[i - 1];
+                    }
+                }
+                else {
+                    for (size_t i = 1; i <= value.size(); ++i) {
+                        current[i] = previous[i - 1] && (token == L'_' || token == value[i - 1]);
+                    }
+                }
+                previous = std::move(current);
+            }
+            return previous[value.size()];
+        };
+
+        std::function<bool(const std::shared_ptr<WhereClause>&, const std::vector<vValue>&)> evaluateCondition;
+        evaluateCondition = [&](const std::shared_ptr<WhereClause>& node, const std::vector<vValue>& row) {
+            if (!node) return true;
+
+            bool matches = false;
+            if (node->isGroup) {
+                if (node->groupConnector == L"AND") {
+                    matches = true;
+                    for (const auto& child : node->subClauses) {
+                        if (!evaluateCondition(child, row)) {
+                            matches = false;
+                            break;
+                        }
+                    }
+                }
+                else if (node->groupConnector == L"OR") {
+                    for (const auto& child : node->subClauses) {
+                        if (evaluateCondition(child, row)) {
+                            matches = true;
+                            break;
+                        }
+                    }
+                }
+                else {
+                    throw std::runtime_error("Unsupported WHERE logical operator");
+                }
+            }
+            else if (node->isUnary) {
+                const vValue value = resolveOperand(node->leftOperand, row);
+                const bool isNull = std::holds_alternative<std::monostate>(value);
+                const std::wstring op = uppercase(trim(node->oper));
+                if (op == L"IS NULL") matches = isNull;
+                else if (op == L"IS NOT NULL") matches = !isNull;
+                else throw std::runtime_error("Unsupported WHERE unary operator");
+            }
+            else {
+                const vValue left = resolveOperand(node->leftOperand, row);
+                const vValue right = resolveOperand(node->rightOperand, row);
+                const std::wstring op = uppercase(trim(node->oper));
+
+                if (op == L"LIKE" || op == L"NOT LIKE") {
+                    const auto* leftText = getText(left);
+                    const auto* rightText = getText(right);
+                    if (!leftText || !rightText) throw std::runtime_error("LIKE requires text operands");
+                    matches = likeMatches(*leftText, *rightText);
+                    if (op == L"NOT LIKE") matches = !matches;
+                }
+                else {
+                    if (std::holds_alternative<std::monostate>(left) ||
+                        std::holds_alternative<std::monostate>(right)) {
+                        matches = false;
+                    }
+                    else {
+                        long double leftNumber = 0;
+                        long double rightNumber = 0;
+                        const bool bothNumbers = getNumber(left, leftNumber) && getNumber(right, rightNumber);
+                        const auto* leftText = getText(left);
+                        const auto* rightText = getText(right);
+                        int comparison = 0;
+                        if (bothNumbers) comparison = leftNumber < rightNumber ? -1 : (leftNumber > rightNumber ? 1 : 0);
+                        else if (leftText && rightText) comparison = *leftText < *rightText ? -1 : (*leftText > *rightText ? 1 : 0);
+                        else if (const auto* leftBool = std::get_if<bool>(&left)) {
+                            const auto* rightBool = std::get_if<bool>(&right);
+                            if (!rightBool) throw std::runtime_error("Incompatible WHERE operand types");
+                            comparison = *leftBool == *rightBool ? 0 : (*leftBool ? 1 : -1);
+                        }
+                        else {
+                            comparison = left == right ? 0 : 1;
+                        }
+
+                        if (op == L"=") matches = comparison == 0;
+                        else if (op == L"!=" || op == L"<>") matches = comparison != 0;
+                        else if (op == L">") matches = comparison > 0;
+                        else if (op == L"<") matches = comparison < 0;
+                        else if (op == L">=") matches = comparison >= 0;
+                        else if (op == L"<=") matches = comparison <= 0;
+                        else throw std::runtime_error("Unsupported WHERE operator: " + std::string(op.begin(), op.end()));
+                    }
+                }
+            }
+
+            return node->isNegated ? !matches : matches;
+        };
+
         std::vector<int> projectionIndices;
         bool selectAll = false;
-
         for (const auto& sqlCol : parser.getColumns()) {
             if (sqlCol.type == ColumnType::WILDCARD || sqlCol.rawExpression == L"*") {
                 selectAll = true;
                 break;
             }
 
-            // Căutăm după numele real al coloanei (rawExpression), nu după alias
-            int idx = table->getColumnIndex(sqlCol.rawExpression);
-
-            if (idx != -1) {
-                projectionIndices.push_back(idx);
-                const auto& tableCol = table->getColumns()[idx];
-                result.columns.push_back(tableCol);
-
-                // Dacă utilizatorul a pus "AS alias", afișăm alias-ul; altfel numele coloanei
-                result.aliases.push_back(sqlCol.alias.empty() ? tableCol.name : sqlCol.alias);
-            }
-            else {
+            const int index = findColumnIndex(sqlCol.rawExpression);
+            if (index < 0) {
                 result.errorMessage = L"Unknown column name: " + sqlCol.rawExpression;
                 return result;
             }
+            projectionIndices.push_back(index);
+            const auto& tableCol = table->getColumns()[index];
+            result.columns.push_back(tableCol);
+            result.aliases.push_back(sqlCol.alias.empty() ? tableCol.name : sqlCol.alias);
         }
 
-        // 4. Extracție Date (Proiecție)
         if (selectAll) {
             result.columns = table->getColumns();
             result.aliases.clear();
             result.aliases.reserve(result.columns.size());
-            for (const auto& col : result.columns) {
-                result.aliases.push_back(col.name);
-            }
-            result.data = table->getData();
+            for (const auto& col : result.columns) result.aliases.push_back(col.name);
         }
-        else {
-            result.data.reserve(table->getData().size());
-            for (const auto& fullRow : table->getData()) {
+
+        const auto& rows = table->getData();
+        result.data.reserve(rows.size());
+        for (const auto& fullRow : rows) {
+            if (!evaluateCondition(query.whereRoot, fullRow)) continue;
+
+            if (selectAll) {
+                result.data.push_back(fullRow);
+            }
+            else {
                 std::vector<vValue> projectedRow;
                 projectedRow.reserve(projectionIndices.size());
-                for (int idx : projectionIndices) {
-                    projectedRow.push_back(fullRow[idx]);
-                }
+                for (int index : projectionIndices) projectedRow.push_back(fullRow[index]);
                 result.data.push_back(std::move(projectedRow));
             }
         }
@@ -205,7 +391,6 @@ public:
 
         auto endTime = std::chrono::high_resolution_clock::now();
         result.executionTimeMs = std::chrono::duration<double, std::milli>(endTime - startTime).count();
-
         return result;
     }
 

@@ -1,6 +1,6 @@
 ﻿// vengine_ffi.cpp
 #include "vengine_ffi.h"
-#include"../../src/vdb_engine/vEngine.hpp"
+#include "../../src/vdb_engine/vEngine.hpp"
 
 #include <cstring>
 #include <cstdlib>
@@ -28,7 +28,6 @@ static std::string wide_to_utf8(const std::wstring& wstr) {
     return out;
 }
 #endif
-
 
 static char* dup_cstr(const std::string& s) {
     char* buf = static_cast<char*>(std::malloc(s.size() + 1));
@@ -86,7 +85,6 @@ static std::string vvalue_to_utf8(const vValue& val) {
         return wide_to_utf8(*s);
     }
     if (const auto* j = std::get_if<vJson>(&val)) {
-        // Dacă structura vJson are alt membru decât .raw (ex. .value / .str), ajustează aici
         return wide_to_utf8(j->raw);
     }
     if (const auto* vec = std::get_if<std::vector<float>>(&val)) {
@@ -95,6 +93,54 @@ static std::string vvalue_to_utf8(const vValue& val) {
     return "";
 }
 
+static std::wstring trim_sql_wstring(std::wstring s) {
+    auto is_space = [](wchar_t ch) {
+        return ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n' || ch == L';';
+        };
+    while (!s.empty() && is_space(s.front())) s.erase(s.begin());
+    while (!s.empty() && is_space(s.back())) s.pop_back();
+    return s;
+}
+
+static std::wstring to_upper_ascii(const std::wstring& s) {
+    std::wstring out = s;
+    for (wchar_t& ch : out) {
+        if (ch >= L'a' && ch <= L'z') ch = static_cast<wchar_t>(ch - L'a' + L'A');
+    }
+    return out;
+}
+
+static char* query_result_to_json_cstr(const QueryResult& res) {
+    if (!res.success) {
+        std::string err = res.errorMessage.empty()
+            ? "Eroare la execuția interogării SQL"
+            : wide_to_utf8(res.errorMessage);
+        return dup_cstr(make_sql_error_json(err));
+    }
+
+    std::string json = "{\"ok\":true,\"columns\":[";
+    const size_t col_count = !res.aliases.empty() ? res.aliases.size() : res.columns.size();
+    for (size_t c = 0; c < col_count; ++c) {
+        if (c > 0) json += ",";
+        std::wstring col_name = !res.aliases.empty() ? res.aliases[c] : res.columns[c].name;
+        json += "\"" + escape_json(wide_to_utf8(col_name)) + "\"";
+    }
+    json += "],\"rows\":[";
+
+    for (size_t r = 0; r < res.data.size(); ++r) {
+        if (r > 0) json += ",";
+        json += "[";
+        for (size_t c = 0; c < res.data[r].size(); ++c) {
+            if (c > 0) json += ",";
+            json += "\"" + escape_json(vvalue_to_utf8(res.data[r][c])) + "\"";
+        }
+        json += "]";
+    }
+
+    json += "],\"message\":\"Rows: " + std::to_string(res.rowCount)
+        + " (" + std::to_string(res.executionTimeMs) + " ms)\"}";
+    return dup_cstr(json);
+}
 
 struct vEngineHandle {
     vEngine engine;
@@ -110,7 +156,7 @@ extern "C" {
     void vengine_destroy(vEngineHandle* handle) {
         delete handle;
     }
-    
+
     int32_t vengine_save_state(vEngineHandle* handle, const char* path_utf8) {
         if (!handle || !path_utf8) return 0;
         std::lock_guard<std::mutex> lock(handle->mtx);
@@ -122,7 +168,7 @@ extern "C" {
         std::lock_guard<std::mutex> lock(handle->mtx);
         return handle->engine.loadState(utf8_to_wide(path_utf8)) ? 1 : 0;
     }
-    
+
     int32_t vengine_delete_project(vEngineHandle* handle, int64_t project_id) {
         if (!handle) return 0;
         std::lock_guard<std::mutex> lock(handle->mtx);
@@ -142,7 +188,7 @@ extern "C" {
         }
         return 0;
     }
-    
+
     int32_t vengine_clear_project_index(vEngineHandle* handle, int64_t project_id) {
         if (!handle) return 0;
         std::lock_guard<std::mutex> lock(handle->mtx);
@@ -167,8 +213,6 @@ extern "C" {
         tbl->addRow({ static_cast<long long>(project_id), utf8_to_wide(path_utf8) });
         return 1;
     }
-    
-
 
     int32_t vengine_append_chat(vEngineHandle* handle, int64_t project_id, const char* role, const char* content, size_t max_keep) {
         if (!handle || !role || !content) return 0;
@@ -180,7 +224,6 @@ extern "C" {
         tbl->addRow({ static_cast<long long>(project_id), utf8_to_wide(role), utf8_to_wide(content) });
 
         if (max_keep > 0) {
-            // Păstrăm doar ultimele max_keep mesaje pentru acest project_id
             auto& rows = const_cast<std::vector<std::vector<vValue>>&>(tbl->getData());
             size_t count = 0;
             for (const auto& r : rows) {
@@ -199,7 +242,7 @@ extern "C" {
                         return false;
                         }),
                     rows.end()
-                            );
+                );
             }
         }
         return 1;
@@ -248,8 +291,6 @@ extern "C" {
         std::free(str);
     }
 
-    // Înlocuiește vengine_init_cortex + secțiunile Proiecte / Fișiere / Memorii din vengine_ffi.cpp cu:
-
     int32_t vengine_init_cortex(vEngineHandle* handle) {
         if (!handle) return 0;
         std::lock_guard<std::mutex> lock(handle->mtx);
@@ -264,7 +305,18 @@ extern "C" {
             projects->addColumn(L"project_type", vDataType::Text);
             projects->addColumn(L"root_path", vDataType::Text);
             projects->addColumn(L"git_remote", vDataType::Text);
+            projects->addColumn(L"system_prompt", vDataType::Text);
             db->addTableToSchema(L"brain", std::move(projects));
+        }
+        else {
+            vTable* projects = db->resolveTable(L"brain.projects");
+            if (projects->getColumnIndex(L"system_prompt") < 0) {
+                projects->addColumn(L"system_prompt", vDataType::Text);
+                auto& rows = const_cast<std::vector<std::vector<vValue>>&>(projects->getData());
+                for (auto& row : rows) {
+                    row.emplace_back(std::monostate{});
+                }
+            }
         }
 
         if (!db->resolveTable(L"brain.source_files")) {
@@ -295,6 +347,17 @@ extern "C" {
             db->addTableToSchema(L"brain", std::move(history));
         }
 
+        if (!db->resolveTable(L"brain.architecture_decisions")) {
+            auto adrs = std::make_unique<vTable>(L"architecture_decisions");
+            adrs->addColumn(L"id", vDataType::Integer);
+            adrs->addColumn(L"project_id", vDataType::Integer);
+            adrs->addColumn(L"title", vDataType::Text);
+            adrs->addColumn(L"reason", vDataType::Text);
+            adrs->addColumn(L"decision", vDataType::Text);
+            db->addTableToSchema(L"brain", std::move(adrs));
+        }
+
+
         return 1;
     }
 
@@ -320,7 +383,8 @@ extern "C" {
             utf8_to_wide(name),
             utf8_to_wide(project_type),
             root_val,
-            git_val
+            git_val,
+            vValue(std::monostate{})
             });
         return new_id;
     }
@@ -337,6 +401,30 @@ extern "C" {
             if (const auto* id = std::get_if<long long>(&r[0]); id && *id == project_id) {
                 r[3] = (*root_path) ? vValue(utf8_to_wide(root_path)) : vValue(std::monostate{});
                 return 1;
+            }
+        }
+        return 0;
+    }
+
+    int32_t vengine_update_project_system_prompt(vEngineHandle* handle, int64_t project_id, const char* system_prompt_utf8) {
+        if (!handle) return 0;
+        std::lock_guard<std::mutex> lock(handle->mtx);
+
+        vTable* tbl = handle->engine.getDB()->resolveTable(L"brain.projects");
+        if (!tbl) return 0;
+        const int prompt_index = tbl->getColumnIndex(L"system_prompt");
+        if (prompt_index < 0) return 0;
+
+        auto& rows = const_cast<std::vector<std::vector<vValue>>&>(tbl->getData());
+        for (auto& row : rows) {
+            if (!row.empty()) {
+                if (const auto* id = std::get_if<long long>(&row[0]); id && *id == project_id) {
+                    if (static_cast<size_t>(prompt_index) >= row.size()) return 0;
+                    row[prompt_index] = (system_prompt_utf8 && *system_prompt_utf8)
+                        ? vValue(utf8_to_wide(system_prompt_utf8))
+                        : vValue(std::monostate{});
+                    return 1;
+                }
             }
         }
         return 0;
@@ -363,11 +451,18 @@ extern "C" {
                 if (const auto* g = std::get_if<std::wstring>(&rows[i][4])) git = wide_to_utf8(*g);
             }
 
+            std::string sys_prompt = "";
+            const int prompt_index = tbl->getColumnIndex(L"system_prompt");
+            if (prompt_index >= 0 && static_cast<size_t>(prompt_index) < rows[i].size()) {
+                if (const auto* sp = std::get_if<std::wstring>(&rows[i][prompt_index])) sys_prompt = wide_to_utf8(*sp);
+            }
+
             json += "{\"id\":" + std::to_string(id)
                 + ",\"name\":\"" + escape_json(name) + "\""
                 + ",\"project_type\":\"" + escape_json(ptype) + "\""
                 + ",\"root_path\":" + (root.empty() ? "null" : ("\"" + escape_json(root) + "\""))
-                + ",\"git_remote\":" + (git.empty() ? "null" : ("\"" + escape_json(git) + "\"")) + "}";
+                + ",\"git_remote\":" + (git.empty() ? "null" : ("\"" + escape_json(git) + "\""))
+                + ",\"system_prompt\":" + (sys_prompt.empty() ? "null" : ("\"" + escape_json(sys_prompt) + "\"")) + "}";
         }
         json += "]";
         return dup_cstr(json);
@@ -415,7 +510,7 @@ extern "C" {
                 return pid && *pid == project_id && p && *p == wpath;
                 }),
             rows.end()
-                    );
+        );
         return 1;
     }
 
@@ -463,7 +558,7 @@ extern "C" {
                 return pid && *pid == project_id && fp && *fp == wpath;
                 }),
             rows.end()
-                    );
+        );
         return 1;
     }
 
@@ -549,39 +644,41 @@ extern "C" {
         }
 
         std::lock_guard<std::mutex> lock(handle->mtx);
-        std::wstring wsql = utf8_to_wide(sql_utf8);
+        std::wstring cleaned = trim_sql_wstring(utf8_to_wide(sql_utf8));
+        if (cleaned.empty()) {
+            return dup_cstr(make_sql_error_json("Interogare SQL goală"));
+        }
+
+        std::wstring upper = to_upper_ascii(cleaned);
 
         try {
-            QueryResult res = handle->engine.executeQuery(wsql);
-            if (!res.success) {
-                std::string err = res.errorMessage.empty()
-                    ? "Eroare la execuția interogării SQL"
-                    : wide_to_utf8(res.errorMessage);
-                return dup_cstr(make_sql_error_json(err));
-            }
+            QueryResult res;
 
-            std::string json = "{\"ok\":true,\"columns\":[";
-            const size_t col_count = !res.aliases.empty() ? res.aliases.size() : res.columns.size();
-            for (size_t c = 0; c < col_count; ++c) {
-                if (c > 0) json += ",";
-                std::wstring col_name = !res.aliases.empty() ? res.aliases[c] : res.columns[c].name;
-                json += "\"" + escape_json(wide_to_utf8(col_name)) + "\"";
+            if (upper == L"SHOW TABLES" || upper == L"\\DT" || upper == L"/TABLES") {
+                res = handle->engine.getSchemaCatalog();
             }
-            json += "],\"rows\":[";
-
-            for (size_t r = 0; r < res.data.size(); ++r) {
-                if (r > 0) json += ",";
-                json += "[";
-                for (size_t c = 0; c < res.data[r].size(); ++c) {
-                    if (c > 0) json += ",";
-                    json += "\"" + escape_json(vvalue_to_utf8(res.data[r][c])) + "\"";
+            else if (upper.rfind(L"DESCRIBE ", 0) == 0 || upper.rfind(L"DESC ", 0) == 0) {
+                size_t space_pos = cleaned.find(L' ');
+                std::wstring table_name = (space_pos == std::wstring::npos)
+                    ? L""
+                    : trim_sql_wstring(cleaned.substr(space_pos + 1));
+                if (table_name.empty()) {
+                    return dup_cstr(make_sql_error_json("Sintaxă: DESC <nume_tabel>"));
                 }
-                json += "]";
+                res = handle->engine.describeTable(table_name);
+            }
+            else if (upper.rfind(L"\\D ", 0) == 0) {
+                std::wstring table_name = trim_sql_wstring(cleaned.substr(2));
+                if (table_name.empty()) {
+                    return dup_cstr(make_sql_error_json("Sintaxă: \\d <nume_tabel>"));
+                }
+                res = handle->engine.describeTable(table_name);
+            }
+            else {
+                res = handle->engine.executeQuery(cleaned);
             }
 
-            json += "],\"message\":\"Rows: " + std::to_string(res.rowCount)
-                + " (" + std::to_string(res.executionTimeMs) + " ms)\"}";
-            return dup_cstr(json);
+            return query_result_to_json_cstr(res);
         }
         catch (const std::exception& ex) {
             return dup_cstr(make_sql_error_json(ex.what()));
@@ -591,8 +688,78 @@ extern "C" {
         }
     }
 
+    int64_t vengine_add_architecture_decision(
+        vEngineHandle* handle,
+        int64_t project_id,
+        const char* title_utf8,
+        const char* reason_utf8,
+        const char* decision_utf8
+    ) {
+        if (!handle || !title_utf8 || !reason_utf8 || !decision_utf8) return -1;
+        std::lock_guard<std::mutex> lock(handle->mtx);
+
+        vTable* tbl = handle->engine.getDB()->resolveTable(L"brain.architecture_decisions");
+        if (!tbl) return -1;
+
+        long long max_id = 0;
+        for (const auto& row : tbl->getData()) {
+            if (!row.empty()) {
+                if (const auto* id = std::get_if<long long>(&row[0])) {
+                    if (*id > max_id) max_id = *id;
+                }
+            }
+        }
+        long long new_id = max_id + 1;
+
+        tbl->addRow({
+            new_id,
+            static_cast<long long>(project_id),
+            utf8_to_wide(title_utf8),
+            utf8_to_wide(reason_utf8),
+            utf8_to_wide(decision_utf8)
+            });
+        return new_id;
+    }
+
+    char* vengine_list_architecture_decisions(vEngineHandle* handle, int64_t project_id) {
+        if (!handle) return dup_cstr("[]");
+        std::lock_guard<std::mutex> lock(handle->mtx);
+
+        vTable* tbl = handle->engine.getDB()->resolveTable(L"brain.architecture_decisions");
+        if (!tbl) return dup_cstr("[]");
+
+        std::string json = "[";
+        bool first = true;
+        for (const auto& row : tbl->getData()) {
+            if (row.size() < 5) continue;
+            const auto* pid = std::get_if<long long>(&row[1]);
+            if (!pid || *pid != project_id) continue;
+
+            if (!first) json += ",";
+            first = false;
+
+            long long id = 0;
+            if (const auto* id_ptr = std::get_if<long long>(&row[0])) id = *id_ptr;
+
+            std::string title;
+            if (const auto* t = std::get_if<std::wstring>(&row[2])) title = wide_to_utf8(*t);
+
+            std::string reason;
+            if (const auto* r = std::get_if<std::wstring>(&row[3])) reason = wide_to_utf8(*r);
+
+            std::string decision;
+            if (const auto* d = std::get_if<std::wstring>(&row[4])) decision = wide_to_utf8(*d);
+
+            json += "{\"id\":" + std::to_string(id)
+                + ",\"project_id\":" + std::to_string(*pid)
+                + ",\"title\":\"" + escape_json(title) + "\""
+                + ",\"reason\":\"" + escape_json(reason) + "\""
+                + ",\"decision\":\"" + escape_json(decision) + "\"}";
+        }
+        json += "]";
+        return dup_cstr(json);
+    }
 
 
 
 } // extern "C"
-

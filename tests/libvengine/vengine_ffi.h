@@ -24,6 +24,7 @@ extern "C" {
     // Proiecte
     VENGINE_API int64_t        vengine_add_project(vEngineHandle* handle, const char* name, const char* project_type, const char* root_path, const char* git_remote);
     VENGINE_API int32_t        vengine_update_project_root(vEngineHandle* handle, int64_t project_id, const char* root_path);
+    VENGINE_API int32_t        vengine_update_project_system_prompt(vEngineHandle* handle, int64_t project_id, const char* system_prompt_utf8);
     VENGINE_API int32_t        vengine_delete_project(vEngineHandle* handle, int64_t project_id);
     VENGINE_API char* vengine_list_projects(vEngineHandle* handle);
 
@@ -61,6 +62,17 @@ extern "C" {
 
     VENGINE_API void           vengine_free_string(char* str);
     VENGINE_API char* vengine_exec_sql(vEngineHandle* handle, const char* sql_utf8);
+
+    // Decizii de arhitectură (ADR)
+    VENGINE_API int64_t        vengine_add_architecture_decision(
+        vEngineHandle* handle,
+        int64_t project_id,
+        const char* title_utf8,
+        const char* reason_utf8,
+        const char* decision_utf8
+    );
+    VENGINE_API char* vengine_list_architecture_decisions(vEngineHandle* handle, int64_t project_id);
+
 
 #ifdef __cplusplus
 }
